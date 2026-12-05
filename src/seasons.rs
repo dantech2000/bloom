@@ -252,6 +252,12 @@ pub(crate) impl Client {
 
     /// Asks Seerr for seasons of a series. This starts downloads.
     fn request_seasons(&self, tmdb_id: i64, seasons: &[i64]) -> anyhow::Result<()> {
+        // A test instance (`BLOOM_TEST_NAME`) never sends one: a test that
+        // walks the dialog must not make the server fetch a season.
+        anyhow::ensure!(
+            crate::options::options().test_name.is_none(),
+            "refused: a test instance sends no Seerr request"
+        );
         self.post("/JellyfinEnhanced/jellyseerr/request", &request_body(tmdb_id, seasons))
             .map(drop)
     }

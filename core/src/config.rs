@@ -350,6 +350,21 @@ fn salvage(bytes: &[u8]) -> Config {
 mod tests {
     use super::*;
 
+    /// A debug print of anything that holds a token shows `***`: a token
+    /// must not get into a log.
+    #[test]
+    fn a_debug_print_never_shows_a_token() {
+        let config: Config = serde_json::from_str(
+            r#"{"servers":[{"id":"s","name":"s","url":"http://a","profiles":[{"user_id":"u","name":"n","token":"sekrit-token"}]}]}"#,
+        )
+        .unwrap();
+        let profile = &config.servers[0].profiles[0];
+        assert_eq!(&*profile.token, "sekrit-token");
+        for print in [format!("{config:?}"), format!("{profile:?}"), format!("{:?}", profile.token)] {
+            assert!(!print.contains("sekrit"), "{print}");
+        }
+    }
+
     #[test]
     fn normalizes_urls() {
         assert_eq!(

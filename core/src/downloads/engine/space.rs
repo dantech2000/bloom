@@ -136,3 +136,19 @@ pub fn free_space(path: &Path) -> Option<u64> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wrong layout of `struct statvfs` reads garbage: nothing, or more
+    /// bytes than a disk holds (on 2026-10-21 the iOS build read the Linux
+    /// layout). The folder of the temporary files is on a real disk.
+    #[test]
+    fn free_space_of_a_real_disk_is_a_sane_number() {
+        let free = free_space(&std::env::temp_dir()).expect("statvfs answers for the temporary folder");
+        assert!(free < 1 << 50, "{free} bytes free is more than a disk holds");
+        // A folder that does not exist yet answers for its nearest parent.
+        assert!(free_space(&std::env::temp_dir().join("bloom-no-such-folder/a/b")).is_some());
+    }
+}

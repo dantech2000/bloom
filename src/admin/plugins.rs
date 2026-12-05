@@ -335,9 +335,7 @@ pub fn render(app: &Bloom, data: &Data, cx: &mut Context<Bloom>) -> Div {
             let (id, name, version) = (plugin.id.clone(), plugin.name.clone(), plugin.version.clone());
             actions = actions.child(
                 button(
-                    // With the version: a plugin can be installed twice (one
-                    // superseded), and two elements of one id abort a debug build.
-                    SharedString::from(format!("admin.plugins.settings.{}.{}", plugin.id, plugin.version)),
+                    element_id("settings", plugin),
                     "Settings",
                     ButtonKind::Plain,
                     cx,
@@ -358,7 +356,7 @@ pub fn render(app: &Bloom, data: &Data, cx: &mut Context<Bloom>) -> Div {
         if menu_plugin.has_entries() {
             actions = actions.child(div().flex_1()).child(
                 super::more_button(
-                    SharedString::from(format!("admin.plugins.more.{}.{}", plugin.id, plugin.version)),
+                    element_id("more", plugin),
                     "More actions for this plugin",
                     cx,
                 )
@@ -459,9 +457,27 @@ pub fn render(app: &Bloom, data: &Data, cx: &mut Context<Bloom>) -> Div {
         .child(grid)
 }
 
+/// The element id of a control on a plugin's card. With the version: a
+/// plugin can be installed twice (one superseded), and two elements of one
+/// id abort a debug build (the accessibility tree panics on a duplicate).
+fn element_id(control: &str, plugin: &Plugin) -> SharedString {
+    SharedString::from(format!("admin.plugins.{control}.{}.{}", plugin.id, plugin.version))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_installs_of_one_plugin_have_their_own_element_ids() {
+        let install = |version: &str| -> Plugin {
+            serde_json::from_value(serde_json::json!({"Id": "a1", "Version": version})).unwrap()
+        };
+        let (old, new) = (install("1.0"), install("2.0"));
+        assert_ne!(element_id("settings", &old), element_id("settings", &new));
+        assert_ne!(element_id("more", &old), element_id("more", &new));
+        assert_ne!(element_id("settings", &old), element_id("more", &old));
+    }
 
     #[test]
     fn a_probe_holds_for_its_server_and_its_time() {

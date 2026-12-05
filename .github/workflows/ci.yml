@@ -99,6 +99,14 @@ jobs:
           xcodebuild -version
           sw_vers
 
+      - name: Rules and vendored crates
+        # Before the build, since both take seconds: the rules a text search
+        # can check (dev/lint runs them again), and that each crate in
+        # vendor/ is the published crate plus its patch in vendor/patches.
+        run: |
+          dev/lint-rules
+          dev/vendor-crates check
+
       - name: Restore the cargo cache
         id: cargo-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -20,7 +20,8 @@ rm -f /tmp/bloom-second.pid
 sleep 1
 # Its own download folder as well; the user's is the one his app uses.
 export BLOOM_DOWNLOAD_DIR=${BLOOM_DOWNLOAD_DIR:-/tmp/bloom-second-downloads}
-BLOOM_CONFIG_PATH="$config" BLOOM_NO_REPORT=1 BLOOM_DEBUG_SOCK=/tmp/bloom-second.sock \
+# Muted, as dev/run-test: nobody should hear a test play.
+BLOOM_CONFIG_PATH="$config" BLOOM_NO_REPORT=1 BLOOM_MUTED=1 BLOOM_DEBUG_SOCK=/tmp/bloom-second.sock \
   RUST_LOG=${RUST_LOG:-bloom=info} RUST_BACKTRACE=1 \
   nohup "$dir/target/release/bloom" > /tmp/bloom-second.log 2>&1 &
 echo $! > /tmp/bloom-second.pid
