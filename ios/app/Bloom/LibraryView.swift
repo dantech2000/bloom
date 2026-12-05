@@ -37,7 +37,7 @@ struct LibraryTab: View {
 }
 
 /// A library, a folder, or one of the app's lists, as a grid that loads
-/// the next 100 at its end (spec §8.2, infinite scroll).
+/// the next 100 at its end (infinite scroll).
 struct LibraryPage: View {
     @Environment(AppModel.self) private var model
     let source: GridSource
@@ -159,7 +159,7 @@ struct LibraryPage: View {
         }
         .environment(\.inCollection, source.kind == .boxSet ? source.id : nil)
         .onChange(of: model.collectionChanged) { Task { await reload() } }
-        // News of the server (spec §4.7): the grid loads again in place.
+        // News of the server: the grid loads again in place.
         .onChange(of: model.newsRefreshes) { Task { await refreshInPlace() } }
         .overlay {
             if let error {
@@ -320,7 +320,7 @@ struct LibraryPage: View {
         defer { if generation == asked { loading = false } }
         do {
             // Random keeps one fixed page: the server shuffles again for
-            // each page, which would repeat titles (spec §8.2).
+            // each page, which would repeat titles.
             let limit = sort == .random ? 200 : pageSize
             guard let page = try await page(start: UInt32(items.count), limit: limit) else { return }
             guard generation == asked else { return }

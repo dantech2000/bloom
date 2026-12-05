@@ -5,6 +5,12 @@
 # The app is signed ad hoc, for this Mac only.
 dir=$(cd "$(dirname "$0")/.." && pwd)
 dest=${1:-/Applications}
+# The copy in /Applications updates itself from the releases; a local build
+# over it is a choice, never a step of other work.
+if [ "$dest" = /Applications ] && [ -z "$BLOOM_INSTALL_OK" ]; then
+  echo "dev/install: this replaces the app in /Applications, which updates from releases. BLOOM_INSTALL_OK=1 to do it." >&2
+  exit 1
+fi
 name=$(sed -n 's/^pub const NAME: &str = "\(.*\)";/\1/p' "$dir/core/src/brand.rs")
 [ -n "$name" ] || { echo "no name in core/src/brand.rs" >&2; exit 1; }
 # As dev/release builds it: without the fake cast device of the tests.

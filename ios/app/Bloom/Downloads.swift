@@ -10,7 +10,7 @@ struct DownloadEntry: Codable, Identifiable {
     enum State: String, Codable { case downloading, paused, failed, done }
 
     /// Every field but `authorization`, which stays in memory: a token is
-    /// kept in the Keychain alone (spec §8.1). An index of an older build
+    /// kept in the Keychain alone. An index of an older build
     /// still has it; the decoder passes over it.
     private enum CodingKeys: String, CodingKey {
         case item, segments, file, url, state, received, total, resumeData, server, size, reason, recovered, estimate, mediaSourceId
@@ -59,7 +59,7 @@ struct DownloadEntry: Codable, Identifiable {
     nonisolated static func key(server: String?, item: String) -> String { "\(server ?? "")/\(item)" }
 }
 
-/// The downloads of this device (spec §8.5): transfers on one background
+/// The downloads of this device: transfers on one background
 /// `URLSession`, so they go on with the app suspended; files in Application
 /// Support, out of the backup; an index next to them, and a record of each
 /// download beside its file, so a lost index comes back from the folder. A

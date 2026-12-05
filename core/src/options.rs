@@ -3,7 +3,7 @@
 //! They are for tests and measurements; a user sets none of them. A new
 //! switch goes into [`Options`], so this file lists them all. Two stay
 //! out: `BLOOM_TEST_REAL_AUDIO` and the `BLOOM_CI_*` pair belong to the
-//! tests of the player (`src/player.rs`).
+//! tests of the player (`src/player/`).
 
 use std::{path::PathBuf, sync::OnceLock};
 

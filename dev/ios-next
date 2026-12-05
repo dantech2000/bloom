@@ -5,7 +5,7 @@
 #   dev/ios-next test [name]        the UI tests against dev/mock-jellyfin (all but Performance, or one: Shots/testPlay)
 #   dev/ios-next perf [name]        the performance tests on the simulator (all, or one: testScrollHome)
 #   dev/ios-next perf-device [id] [name]   the performance tests on a phone, against the mock on this Mac's address
-#   dev/ios-next monkey [steps] [seed]   the random walk (spec §11), 120 steps by default
+#   dev/ios-next monkey [steps] [seed]   the random walk, 120 steps by default
 #   dev/ios-next device [id]        a release build installed on a phone (BLOOM_IOS_TEAM, default T46QDHL88N)
 #
 # The tests run on an iOS 27 simulator (BLOOM_IOS_NEXT_SIM, or the first

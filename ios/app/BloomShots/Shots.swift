@@ -135,7 +135,7 @@ final class Shots: XCTestCase {
         XCTAssertTrue(skip.waitForExistence(timeout: 20), "No Skip Intro button")
         shot("07-player-skip-intro")
         // Paused from here: XCUITest's taps wait for an idle app, and a
-        // playing video never is (spec §18).
+        // playing video never is (specs/ios-native/README.md, "Working notes").
         app.buttons["player.pause"].tap()
         sleep(1)
         // The subtitle file from the server, fetched and shown.
@@ -1010,7 +1010,7 @@ final class Shots: XCTestCase {
     /// to it, and the accessory shows it playing.
     func testChromecast() {
         // The fake device drops its socket when the app goes away, as a
-        // socket that died while the phone slept (spec §8.4).
+        // socket that died while the phone slept.
         let app = launch(["BLOOM_CAST_DROP_AWAY": "1"])
         app.buttons["account"].firstMatch.tap()
         sleep(1)
@@ -1057,7 +1057,7 @@ final class Shots: XCTestCase {
     }
 
     /// Without the local network the Play on sheet says so and offers
-    /// Settings; it never calls a device offline (spec §8.4). The
+    /// Settings; it never calls a device offline. The
     /// simulator never refuses: BLOOM_LOCAL_NETWORK_DENIED stands in.
     func testLocalNetworkDenied() {
         let app = launch(["BLOOM_CHROMECAST_MOCK": "0", "BLOOM_LOCAL_NETWORK_DENIED": "1"])
@@ -1071,7 +1071,7 @@ final class Shots: XCTestCase {
         shot("25-local-network-denied")
     }
 
-    /// The server goes away while the app is on its tabs (spec §16.9):
+    /// The server goes away while the app is on its tabs:
     /// the accessory says "{server} is offline" with Retry, the Downloads
     /// tab is selected, Home is the offline page; Retry with the server
     /// back loads the pages again. The app talks to the mock through a

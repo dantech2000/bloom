@@ -3,7 +3,7 @@ import MPVUI
 import SwiftUI
 import UIKit
 
-/// The player (spec §8.3): the controls are SwiftUI in `.regular` glass
+/// The player: the controls are SwiftUI in `.regular` glass
 /// (Q13); a tap shows or hides them; the picture is mpv's.
 struct PlayerView: View {
     @Environment(AppModel.self) private var app
@@ -18,7 +18,7 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             // MPVUI's sample-buffer view: the picture Picture in Picture
-            // and AirPlay take (spec §17).
+            // and AirPlay take.
             Group {
                 if let engine = model.engine {
                     MPVVideoPlayer(player: engine)
@@ -100,8 +100,8 @@ struct PlayerView: View {
         } message: {
             Text("\(model.info?.title ?? "The next episode") is paused.")
         }
-        // One sheet at a time over the video (CLAUDE.md, "One popup at a
-        // time"). SyncPlay has its own here: the root's sheet is under this
+        // One sheet at a time over the video, as on the Mac.
+        // SyncPlay has its own here: the root's sheet is under this
         // cover.
         .sheet(item: sheet) { sheet in
             Group {
@@ -409,7 +409,7 @@ struct PlayerView: View {
 
     /// A phone turns to landscape while the player is open; the layout works
     /// at any size, since iOS 27 can ignore the request. The idiom decides
-    /// only whether to ask, never the layout (spec §4). The mask changes
+    /// only whether to ask, never the layout. The mask changes
     /// first: asking for portrait while landscape is allowed does nothing
     /// (spike S3).
     private func landscape(_ on: Bool) {

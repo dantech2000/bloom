@@ -8,7 +8,7 @@
 # core busy. The tests with the real player are skipped (BLOOM_CI_NO_PLAYER,
 # as in CI) and the time of the tests is scaled (BLOOM_TEST_TIME_SCALE, 4 as
 # on a runner). A test that passes on a quiet Mac and fails here leans on a
-# timing margin; see "Timing in tests" in CLAUDE.md.
+# timing margin; the rules are in core/src/test_time.rs.
 #
 #   dev/test-stress [-n runs] [cargo test arguments]
 #       dev/test-stress                      every crate, once

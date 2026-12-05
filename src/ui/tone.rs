@@ -3,7 +3,8 @@
 //! ink and its quieter levels, the edge and the fills of the glass
 //! surfaces, and the three colours of a state. A screen names these and
 //! writes no hex value of its own for them, so the look is in one place.
-//! See "One ink; colour only for state" in CLAUDE.md.
+//! DESIGN.md has the rule ("The Colour Is State Rule"); dev/lint-rules
+//! counts the hex literals outside this file.
 
 use gpui_kit::Rgba;
 

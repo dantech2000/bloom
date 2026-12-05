@@ -638,7 +638,7 @@ impl Bloom {
 
     /// Gives mpv the tracks chosen for the load that comes, by their
     /// server indexes: the file itself has all its tracks. The load of a
-    /// transcode drops the choice (`player.rs`), as the server made it. A
+    /// transcode drops the choice (`player/worker.rs`), as the server made it. A
     /// subtitle in a file of its own has no id yet: it starts shown
     /// (`SubtitleFile::select`).
     fn stream_choice_to_player(&mut self, item: &Item, audio: Option<i64>, subtitle: Option<i64>) {

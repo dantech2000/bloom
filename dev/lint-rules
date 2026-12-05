@@ -1,0 +1,119 @@
+#!/bin/sh
+# The rules of this repository that a text search can check. Each one came
+# from a mistake and was prose in the working notes before; here a break
+# fails `dev/lint`, and so CI. Usage: dev/lint-rules
+#
+# A rule with a number is a ratchet: older code still breaks the rule that
+# many times. The count may fall (lower the number then) and must not grow.
+cd "$(dirname "$0")/.." || exit 1
+fail=0
+bad() { echo "dev/lint-rules: $1" >&2; fail=1; }
+# ratchet <name> <limit> <count> <how to see the places>
+ratchet() {
+  if [ "$3" -gt "$2" ]; then
+    bad "$1: $3 places, the limit is $2. See them: $4"
+  elif [ "$3" -lt "$2" ]; then
+    echo "dev/lint-rules: $1: $3 places, the limit is $2. Lower the limit in dev/lint-rules." >&2
+  fi
+}
+count() { wc -l | tr -d ' '; }
+
+# 1. One popup at a time: `close_popups` closes the menus of
+#    `Bloom::menus()`, so a menu that is not in that list stays open next
+#    to another popup. Every `Entity<MenuState>` field is in the list.
+fields=$(grep -c 'Entity<MenuState>,' src/app.rs)
+listed=$(sed -n 's/.*fn menus(&self) -> \[&Entity<MenuState>; \([0-9]*\)\].*/\1/p' src/app/navigation.rs)
+[ "$fields" = "$listed" ] ||
+  bad "src/app.rs has $fields Entity<MenuState> fields, Bloom::menus() (src/app/navigation.rs) lists ${listed:-none}: add the new menu to the list"
+
+# 2. A test with the real player takes its turn and ends with `Closer`:
+#    two players at once spoil the measured times, and a process that
+#    exits while mpv runs can crash.
+for f in $(grep -rlE 'real_player_turn\(\)|REAL_PLAYER\.lock' src --include='*.rs'); do
+  turns=$(grep -cE '= *(crate::player::|super::)?real_player_turn\(\)|REAL_PLAYER\.lock' "$f")
+  closers=$(grep -c 'Closer(' "$f")
+  [ "$f" = src/player/mod.rs ] && continue # the definitions
+  [ "$turns" -le "$closers" ] ||
+    bad "$f: $turns tests take the real player, $closers end with Closer(..)"
+done
+
+# 3. Nothing on the mpv worker waits for the network: a request there
+#    stops the position, and every command after it, for as long as the
+#    server takes. Requests go on a thread of their own, as `reporter`
+#    and `fetch_subtitles` do.
+n=$(awk '/^(pub(\([a-z]+\))? )?fn reporter\(/ {skip=1} skip && /^}/ {skip=0; next} !skip' src/player/worker.rs |
+  grep -cE 'client\.(get|post|send|call|report_|stop_encoding)|ureq::')
+[ "$n" -eq 0 ] ||
+  bad "src/player/worker.rs: $n requests to the server outside fn reporter; move them to a thread of their own"
+
+# 4. Requests live with `Client`: in core/src/jellyfin.rs, in
+#    core/src/jellyfin/server.rs, or in a feature's `easy_ext` block. A
+#    server path anywhere else in the app is a request nobody will find.
+raw_paths() {
+  for f in $(find src -name '*.rs' ! -name 'tests.rs'); do
+    awk -v f="$f" '
+      /#\[easy_ext::ext/ {ext=1}
+      ext && /^}/ {ext=0; next}
+      /^#\[cfg\(test\)\]/ {exit}
+      !ext && /^[[:space:]]*(\.[a-z_]+(::<[^(]*>)?\()?(&format!\()?"\/[A-Z][A-Za-z]+[\/"?{]/ {print f ":" FNR ": " $0}
+    ' "$f"
+  done
+}
+ratchet "server paths outside a Client block" 4 "$(raw_paths | count)" "the function raw_paths in dev/lint-rules"
+
+# 5. One ink: a colour comes from src/ui/tone.rs (or the glass of
+#    src/ui/glass.rs), not from a hex literal at the place of use.
+colours() { grep -rnE '\b(rgb|rgba)\(0x|\bhsla\(' src --include='*.rs' | grep -vE '^src/ui/(tone|glass)\.rs:'; }
+ratchet "colour literals outside ui::tone" 214 "$(colours | count)" "grep -rnE '(rgb|rgba)\\(0x|hsla\\(' src"
+
+# 6. No gradients on cards. The places that stay are shades over artwork (the
+#    hero, a backdrop, the player) and one on the dashboard.
+gradients() { grep -rn "linear_gradient(" src --include="*.rs" | grep -vE '^src/(ui/glass|views/shell)\.rs:'; }
+ratchet "gradients outside the shell and the glass" 5 "$(gradients | count)" "grep -rn linear_gradient src"
+
+# 7. The kinds and states of the server are enums (`StreamKind`,
+#    `ItemKind`, `TaskState`, ...). A comparison with the server's text
+#    misses the value a newer server sends.
+server_text() {
+  grep -rnE '(==|!=) *(Some\()?"(Subtitle|Audio|Video|Movie|Episode|Series|Season|BoxSet|Running|Idle|Cancelling|Completed|Failed|External|Embed|Encode|Hls|PLAYING|PAUSED|BUFFERING|IDLE)"' \
+    src core/src --include='*.rs'
+}
+ratchet "comparisons with the server's text" 10 "$(server_text | count)" "the function server_text in dev/lint-rules"
+
+# 8. Timing in tests (core/src/test_time.rs has the rules): wait for a
+#    condition with a deadline; never sleep and then assert.
+sleeps() {
+  for f in $(find src core/src lights/src ffi/src -name '*.rs'); do
+    case $f in
+      *tests.rs | */test_*.rs) grep -c 'sleep(' "$f" ;;
+      *) awk '/^#\[cfg\(test\)\]/ {t=1} t && /sleep\(/ {n++} END {print n + 0}' "$f" ;;
+    esac
+  done | awk '{s += $1} END {print s + 0}'
+}
+ratchet "sleeps in tests" 104 "$(sleeps)" "grep -rn 'sleep(' in the test modules"
+
+# 9. A script calls /bin/ls: `ls` is an alias in some shells and hangs.
+n=$(grep -nwE '(^|[;&|(] *)ls' dev/* 2>/dev/null | grep -v '^dev/lint-rules:' | count)
+[ "$n" -eq 0 ] || bad "$n bare ls calls in dev/ scripts; use /bin/ls"
+
+# 10. bloom-core has no window and no player.
+if grep -nE '^(gpui|libmpv|bloom)[a-z0-9_-]* *=' core/Cargo.toml; then
+  bad "core/Cargo.toml names GPUI, libmpv or the app; bloom-core must build without them"
+fi
+
+# 11. A document a comment or a script points to exists.
+for doc in $(grep -rhoE '\b(specs|docs)/[A-Za-z0-9_./()-]+\.md\b' src core/src lights/src ffi/src ios/app ios/src dev .github Cargo.toml 2>/dev/null | sort -u); do
+  case $doc in *x.y.z*) continue ;; esac
+  [ -f "$doc" ] || bad "a comment or script names $doc, which does not exist"
+done
+
+# 12. A list of choices is a `MenuState` (src/ui/menu.rs): it gets the
+#     keys, the glass and the place in `Bloom::menus()` for nothing. A new
+#     `Panel` or a popup that closes itself on a click outside is a popup
+#     made by hand; raise a limit only for a panel that is not a list.
+panels=$(awk '/^pub enum Panel \{/ {on=1; next} on && /^}/ {exit} on && /^    [A-Z][A-Za-z]*,/ {n++} END {print n + 0}' src/app.rs)
+ratchet "variants of Panel (src/app.rs)" 8 "$panels" "the enum Panel in src/app.rs"
+outside() { grep -rnE 'on_mouse_down_out\(|\b(deferred|anchored)\(' src --include='*.rs' | grep -vE '^src/ui/(menu|toast)\.rs:'; }
+ratchet "popups made by hand outside ui::menu" 4 "$(outside | count)" "grep -rnE 'on_mouse_down_out\\(|(deferred|anchored)\\(' src"
+
+exit $fail

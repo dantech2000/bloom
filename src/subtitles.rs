@@ -4,7 +4,7 @@
 //! on the server's providers with a download into the library.
 //!
 //! A delay is for one item. The mpv worker resets it when another item
-//! loads (`src/player.rs`) and keeps it when the same item loads again, as
+//! loads (`src/player/worker.rs`) and keeps it when the same item loads again, as
 //! a change of the quality does.
 //!
 //! The server calls (`SubtitleController`): `GET /Items/{id}/RemoteSearch/

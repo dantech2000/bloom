@@ -1,7 +1,7 @@
 #!/bin/sh
 # The tests as CI runs them, on a runner with no display and no audio:
 # the tests with the real player do not run (BLOOM_CI_NO_PLAYER, see
-# `real_player_turn` in src/player.rs). Each one prints "SKIPPED in CI";
+# `real_player_turn` in src/player/mod.rs). Each one prints "SKIPPED in CI";
 # this script counts the lines, prints the count, and fails when a test
 # failed, when no test passed, or when no test skipped (the switch would
 # then have stopped working and a real player may be running on the runner).

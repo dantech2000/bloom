@@ -7,7 +7,7 @@
 //! `BLOOM_TEST_TIME_SCALE` sets it by hand (`dev/test-stress` runs the
 //! suites under load with a factor of its own).
 //!
-//! The rules, in CLAUDE.md ("Timing in tests"): wait for a condition with a
+//! The rules: wait for a condition with a
 //! deadline, never sleep and then assert; a window in which something must
 //! NOT happen is scaled and is many times the time the thing normally
 //! takes; a decision that depends on time is a pure function with a test

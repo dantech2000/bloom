@@ -4,4 +4,6 @@
 # The lints the workspace allows, and why, are in Cargo.toml
 # ([workspace.lints.clippy]). Usage: dev/lint [extra cargo args]
 cd "$(dirname "$0")/.." || exit 1
+# The rules a text search can check come first: they take a second.
+dev/lint-rules || exit 1
 exec cargo clippy --release --locked --workspace --all-targets "$@" -- -D warnings

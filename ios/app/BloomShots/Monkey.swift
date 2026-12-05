@@ -1,10 +1,10 @@
 import XCTest
 
-/// The random walk of spec §11: seeded random input against the mock
+/// The random walk: seeded random input against the mock
 /// server, with checks after every step. A failure prints the seed and the
 /// steps; MONKEY_SEED replays a run, MONKEY_STEPS sets its length.
 ///
-/// Safety (spec §10): the mock server only, the fake Chromecast, no
+/// Safety (specs/ios-native/README.md, "Safety"): the mock server only, the fake Chromecast, no
 /// reports, muted; a deny list keeps the walk away from writes and from
 /// the end of the session even on the mock.
 @MainActor
@@ -157,7 +157,7 @@ final class Monkey: XCTestCase {
         }
     }
 
-    /// The checks of spec §11 that hold on correct screens; nil when all
+    /// The checks that hold on correct screens; nil when all
     /// hold. (A "hittable outside the window" check fired on correct screens,
     /// as the review warned: carousels and scroll views hold such elements.)
     private func check(_ app: XCUIApplication) -> String? {

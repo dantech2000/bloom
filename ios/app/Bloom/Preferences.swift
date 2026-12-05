@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// The settings this device keeps (spec §8.6). Server-side preferences
+/// The settings this device keeps. Server-side preferences
 /// (languages, home sections) come in a later build; these are the app's.
 @Observable
 final class Preferences {
@@ -33,7 +33,7 @@ final class Preferences {
         didSet { store.set(autoSkipCredits, forKey: "autoSkipCredits") }
     }
 
-    /// Downloads over a cellular connection (off: Wi-Fi only, spec §8.5).
+    /// Downloads over a cellular connection (off: Wi-Fi only).
     var downloadOverCellular: Bool {
         didSet { store.set(downloadOverCellular, forKey: "downloadOverCellular") }
     }

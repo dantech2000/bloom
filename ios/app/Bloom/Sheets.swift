@@ -1,7 +1,7 @@
 import BloomCore
 import SwiftUI
 
-/// The account sheet (spec §6.1): profiles, the server list, Settings,
+/// The account sheet: profiles, the server list, Settings,
 /// Sign out.
 struct AccountSheet: View {
     @Environment(AppModel.self) private var model
@@ -108,7 +108,7 @@ struct AccountSheet: View {
     }
 }
 
-/// Settings as a large sheet with its own stack (spec §6.1, §8.6).
+/// Settings as a large sheet with its own stack.
 struct SettingsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -311,7 +311,7 @@ struct SubtitleSettings: View {
         ("None", "None", "Shows no subtitles at the start. You can turn them on in the player."),
     ]
 
-    /// Where a value left at Default comes from (spec §7.3).
+    /// Where a value left at Default comes from.
     static func lookSources(enhanced: Bool) -> String {
         let system = "the caption style of Settings › Accessibility › Subtitles & Captioning"
         return enhanced
@@ -668,7 +668,7 @@ struct AuthorizeSheet: View {
 
 /// Play on (inventory §4.1): this device, or another Jellyfin app of this
 /// user. While one is chosen, every play goes to it. Polled every 2 s
-/// while the sheet is open, in the foreground only (spec §16.7).
+/// while the sheet is open, in the foreground only.
 struct PlayOnSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -676,13 +676,13 @@ struct PlayOnSheet: View {
     @State private var sessions: [RemoteSession] = []
     @State private var searched = false
     @State private var casts: [CastDevice] = []
-    /// Discovery runs while the sheet is open (spec §8.4); a test uses the
+    /// Discovery runs while the sheet is open; a test uses the
     /// core's fake Chromecast instead and finds no real one.
     @State private var discovery: CastDiscovery?
     @State private var mock: CastMock?
     /// "media": a fake device without the Jellyfin receiver app.
     private let useMock = ProcessInfo.processInfo.environment["BLOOM_CHROMECAST_MOCK"]
-    /// Watches for the refusal of the local network (spec §8.4).
+    /// Watches for the refusal of the local network.
     @State private var network = LocalNetworkCheck()
 
     var body: some View {
@@ -796,7 +796,7 @@ struct PlayOnSheet: View {
                     try? await Task.sleep(for: .seconds(2))
                 }
             }
-            // Discovery stops with the sheet (spec §8.4).
+            // Discovery stops with the sheet.
             .onDisappear {
                 discovery = nil
                 network.stop()

@@ -1,5 +1,6 @@
-// Spike S1 of specs/ios-native/plan.md: the bridge to bloom-core. A screen
-// that exercises each rule of spec §5.1; BLOOM_SPIKE=1 shows it.
+// Spike S1 of the native iOS plan (git history of specs/ios-native/plan.md):
+// the bridge to bloom-core. A screen that exercises each rule of the bridge
+// (ffi/src/lib.rs); BLOOM_SPIKE=1 shows it.
 import BloomCore
 import SwiftUI
 

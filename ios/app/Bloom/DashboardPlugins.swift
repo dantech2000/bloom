@@ -60,6 +60,6 @@ struct PluginsPage: View {
 }
 
 extension AdminPlugin {
-    /// Two installs of one plugin share an id (CLAUDE.md): the version too.
+    /// Two installs of one plugin share an id: the version too.
     var key: String { id + version }
 }

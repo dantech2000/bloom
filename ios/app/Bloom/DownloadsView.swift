@@ -24,7 +24,7 @@ enum DownloadAction {
     }
 }
 
-/// The downloads (spec §8.5): those of the active server grouped by
+/// The downloads: those of the active server grouped by
 /// series, or Movies; then those of other servers, which open only through
 /// their own server (the Mac's rule). A tap plays a finished one from this
 /// device; a swipe or a long press has the rest.
