@@ -107,4 +107,13 @@ for doc in $(grep -rhoE '\b(specs|docs)/[A-Za-z0-9_./()-]+\.md\b' src core/src l
   [ -f "$doc" ] || bad "a comment or script names $doc, which does not exist"
 done
 
+# 12. A list of choices is a `MenuState` (src/ui/menu.rs): it gets the
+#     keys, the glass and the place in `Bloom::menus()` for nothing. A new
+#     `Panel` or a popup that closes itself on a click outside is a popup
+#     made by hand; raise a limit only for a panel that is not a list.
+panels=$(awk '/^pub enum Panel \{/ {on=1; next} on && /^}/ {exit} on && /^    [A-Z][A-Za-z]*,/ {n++} END {print n + 0}' src/app.rs)
+ratchet "variants of Panel (src/app.rs)" 8 "$panels" "the enum Panel in src/app.rs"
+outside() { grep -rnE 'on_mouse_down_out\(|\b(deferred|anchored)\(' src --include='*.rs' | grep -vE '^src/ui/(menu|toast)\.rs:'; }
+ratchet "popups made by hand outside ui::menu" 4 "$(outside | count)" "grep -rnE 'on_mouse_down_out\\(|(deferred|anchored)\\(' src"
+
 exit $fail
