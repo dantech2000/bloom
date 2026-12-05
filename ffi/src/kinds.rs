@@ -1,5 +1,5 @@
-//! The closed sets of the server's text, as enums for Swift (CLAUDE.md:
-//! "Compare with the enum, never with the server's text"). Core's enum is
+//! The closed sets of the server's text, as enums for Swift
+//! (dev/lint-rules fails a comparison with the server's text). Core's enum is
 //! the source where it has one; a set a newer server may grow has an
 //! `Other` variant that keeps the text, as core's enums do.
 

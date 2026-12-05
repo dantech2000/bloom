@@ -66,7 +66,7 @@ impl Delay {
 /// A subtitle burned into the video is part of the picture, so mpv cannot
 /// move it. The audio delay is allowed in a SyncPlay group: mpv's
 /// `audio-pts`, which the group measures, moves with the delay, so the
-/// worker adds the delay back to the sample (`player.rs`).
+/// worker adds the delay back to the sample (`src/player/worker.rs`).
 pub fn blocked(delay: Delay, burned: bool) -> Option<&'static str> {
     match delay {
         Delay::Subtitle if burned => Some("The subtitle is burned into the video; it cannot move."),

@@ -47,7 +47,7 @@ struct Destinations: ViewModifier {
                 } else if [.boxSet, .folder, .collectionFolder].contains(item.kind) {
                     LibraryPage(source: GridSource(item))
                 } else {
-                    // Reduce Motion: a plain push, no zoom (spec §6.2).
+                    // Reduce Motion: a plain push, no zoom.
                     if reduceMotion {
                         DetailView(item: item)
                     } else {

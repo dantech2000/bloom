@@ -6,7 +6,7 @@ import MPVUI
 import SwiftUI
 import UIKit
 
-/// The state of the player and what it does (spec §8.3, §8.10). mpv plays
+/// The state of the player and what it does. mpv plays
 /// what the server decided (`PlaybackInfo`); this model reports to the
 /// server, keeps the Lock Screen up to date, and follows the life cycle.
 @Observable
@@ -802,7 +802,7 @@ final class PlayerModel {
 
     /// The look of subtitles for mpv, each value from the first source
     /// that sets it: Settings › Subtitles, else the system's caption style,
-    /// else the Jellyfin Enhanced style (spec §7.3; core's
+    /// else the Jellyfin Enhanced style (core's
     /// `subtitle_properties`). With the plugin's style off on this device
     /// (Settings › Jellyfin Enhanced) `applyEnhanced` leaves it out.
     private func applySubtitleLook() {
@@ -1023,7 +1023,7 @@ final class PlayerModel {
     }
 
     /// The controls hide 2.5 s after the last touch, unless paused or
-    /// scrubbing, and never under VoiceOver or Switch Control (spec §7.3).
+    /// scrubbing, and never under VoiceOver or Switch Control.
     func hideSoon() {
         hideTask?.cancel()
         controls = true
@@ -1151,7 +1151,7 @@ final class PlayerModel {
 
     /// Fetches a server subtitle file on a task of its own, then gives mpv
     /// the local path: a transcode's subtitles can take the server a minute
-    /// to make, and mpv must not wait for that (CLAUDE.md).
+    /// to make, and mpv must not wait for that.
     func selectServerSubtitle(_ subtitle: ExternalSubtitle) async {
         guard let info, let url = URL(string: subtitle.url) else { return }
         fetchingSubtitle = subtitle.index
@@ -1335,7 +1335,7 @@ final class PlayerModel {
                 let previous = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
                 let wasAirPlay = previous?.outputs.contains { $0.portType == .airPlay } ?? false
                 if raw.flatMap(AVAudioSession.RouteChangeReason.init) == .oldDeviceUnavailable, !wasAirPlay {
-                    // In a SyncPlay group the pause is the group's (spec §8.10).
+                    // In a SyncPlay group the pause is the group's.
                     if let group = SyncBridge.shared.group {
                         group.user(intent: .pause)
                     } else {
@@ -1400,7 +1400,7 @@ final class PlayerModel {
     }
 
     /// Now Playing through MediaPlayer for this build; the iOS 27 Now
-    /// Playing framework replaces it in phase 4 (spec §8.3).
+    /// Playing framework replaces it in phase 4.
     private func updateNowPlaying() {
         guard let info else { return }
         var now: [String: Any] = [

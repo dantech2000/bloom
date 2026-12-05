@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 
 /// A profile signed in on a server. The token is not here: it is in the
-/// Keychain, through core's `SecretStore` (spec §8.1).
+/// Keychain, through core's `SecretStore`.
 struct Account: Codable, Hashable {
     var url: String
     var serverId: String
@@ -154,7 +154,7 @@ final class AppModel {
     var castStatus: CastStatus?
     @ObservationIgnored private var castEvents: Task<Void, Never>?
     @ObservationIgnored private var castPoll: Task<Void, Never>?
-    /// Keeps the cast going while the app is away (spec §8.4).
+    /// Keeps the cast going while the app is away.
     @ObservationIgnored private var castLife: CastLife?
 
     /// The server's socket: news, and commands of other devices.
@@ -222,8 +222,8 @@ final class AppModel {
 
     /// Measures the link, off the main path (a few MB).
     func measureLink() {
-        // Not on cellular or in Low Data Mode, nor while a video plays
-        // (spec §16.8); a path change measures again (`LinkWatch`).
+        // Not on cellular or in Low Data Mode, nor while a video plays;
+        // a path change measures again (`LinkWatch`).
         guard Preferences.shared.lowerOnSlowLink, let server, LinkWatch.shared.allows() else { return }
         let epoch = sessionEpoch
         Task {
@@ -260,8 +260,8 @@ final class AppModel {
         AccessibilityNotification.Announcement(text).post()
     }
 
-    /// This device's id for the server: in the Keychain, this device only
-    /// (spec §8.1), so a restored backup on another phone gets its own.
+    /// This device's id for the server: in the Keychain, this device only,
+    /// so a restored backup on another phone gets its own.
     var deviceId: String {
         if let id = keychain.get(key: "device-id"), !id.isEmpty { return id }
         let id = UUID().uuidString.lowercased()
@@ -371,7 +371,7 @@ final class AppModel {
         }
     }
 
-    /// The server went away (spec §16.9): the tabs stay, the Downloads tab
+    /// The server went away: the tabs stay, the Downloads tab
     /// is selected, the accessory says "{server} is offline" with Retry,
     /// and Home shows the offline page. `announce` false: the user chose
     /// it (Open Downloads on the offline page), so no toast.
@@ -690,7 +690,7 @@ final class AppModel {
         }
     }
 
-    /// The socket rests in the background (spec §8.10): iOS suspends the
+    /// The socket rests in the background: iOS suspends the
     /// app, and a frozen socket would only time out. The player keeps it,
     /// since its audio plays on and other devices may control it. At the
     /// return, what changed meanwhile is unknown, so Home loads again.
@@ -1007,7 +1007,7 @@ struct GridSource: Hashable {
 
 extension MediaItem: @retroactive Identifiable {}
 
-/// Every sentence the app shows for a code from core (spec §5.1: core sends
+/// Every sentence the app shows for a code from core (core sends
 /// codes, Swift writes the words).
 enum Words {
     static func error(_ error: Error) -> String {

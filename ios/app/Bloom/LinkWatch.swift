@@ -1,8 +1,8 @@
 import Foundation
 import Network
 
-/// The network path, for the link speed test of "Auto" quality (spec §16.8,
-/// the Mac's `adaptive_socket` and its sleep check): a change of the path (a
+/// The network path, for the link speed test of "Auto" quality (the
+/// Mac's `adaptive_socket` and its sleep check): a change of the path (a
 /// new Wi-Fi, a return from cellular, a reconnect) makes the last
 /// measurement stale, so the link is measured again as soon as nothing
 /// plays. No test runs on an expensive or constrained path (cellular,
@@ -44,7 +44,7 @@ final class LinkWatch {
         return LinkWatch.mayMeasure(expensive: expensive, constrained: constrained)
     }
 
-    /// No test on cellular or in Low Data Mode (spec §16.8).
+    /// No test on cellular or in Low Data Mode.
     static func mayMeasure(expensive: Bool, constrained: Bool) -> Bool {
         !expensive && !constrained
     }

@@ -1,4 +1,5 @@
-# Spike S2 (specs/ios-native/plan.md): mpv through MPVUI with the
+# Spike S2 of the native iOS plan (git history of
+# specs/ios-native/plan.md): mpv through MPVUI with the
 # AVFoundation sample-buffer output, for Picture in Picture. A project of
 # its own: MPVUI and MPVKit both declare a Libmpv-GPL target, which SwiftPM
 # refuses in one package graph. MPVUI is MIT; its mpv build is GPL.

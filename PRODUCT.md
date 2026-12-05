@@ -6,10 +6,11 @@
 
 adaptive
 
-One Rust codebase with a Mac app and an iOS app. Each is meant to feel
-native on its platform, menus and navigation included; the Mac keeps the
-desktop layout, the phone has its own, the iPad still follows the desktop
-layout (confirmed 2026-10-22).
+One Rust core (`core/`) with two apps over it: the Mac app, drawn with
+GPUI (`src/`), and a native SwiftUI app for iOS (`ios/app`, over the bridge
+in `ffi/`). Each is meant to feel native on its platform, menus and
+navigation included; the Mac keeps the desktop layout, the phone has tabs
+at the bottom, the iPad has the same tabs as a sidebar.
 
 ## Users
 
@@ -20,10 +21,9 @@ was left, find a title, watch an episode or a film at the quality the file
 has, sometimes together with someone on another device, sometimes offline.
 Daniel also administers the server from the same app.
 
-A public release is the intent once the app holds up at home (confirmed):
-anyone with a Jellyfin server, from GitHub releases on the Mac and a store
-or TestFlight on iOS. Not yet true; nothing is designed for a mass audience
-until it is.
+The Mac app is public: anyone with a Jellyfin server can take it from the
+GitHub releases. The iOS app is for Daniel's own devices only, with no
+store release. Nothing is designed for a mass audience.
 
 ## Product Purpose
 
@@ -62,8 +62,9 @@ resume and offline playback.
 
 ## Capabilities and Constraints
 
-- Rust throughout: GPUI draws the interface, libmpv plays the video
-  (MPVKit on iOS). No web view anywhere in the interface.
+- The Mac: Rust throughout, GPUI draws the interface, libmpv plays the
+  video. iOS: SwiftUI draws the interface over the Rust core, mpv plays
+  the video (MPVUI). No web view in the interface of either.
 - Features: home with Continue Watching and Next Up, libraries with sort
   and filter, series and seasons, collections, playlists, search with a
   local title index, a player with chapters, seek previews, intro and
@@ -71,13 +72,12 @@ resume and offline playback.
   a Quality menu, SyncPlay, Play on another device, downloads, the server
   dashboard, account settings, Jellyfin Enhanced settings, Jellyseerr
   requests.
-- The phone has a first pass of its own layout; the iPad has none yet.
 - Terminology follows Jellyfin's: libraries, Next Up, Continue Watching,
   SyncPlay, Quick Connect, Cast.
 - Licence AGPL-3.0-or-later. Forked from jellyui; the first four commits
   are that project's.
-- Undecided: the iOS distribution channel (TestFlight or the App Store),
-  and when the public release happens.
+- The iOS app has no distribution channel: it is installed from the Mac
+  on Daniel's own devices.
 
 ## Brand Commitments
 
@@ -110,6 +110,6 @@ resume and offline playback.
 
 ## Accessibility & Inclusion
 
-VoiceOver works on iOS through a bridge from the interface's accessibility
-tree; interactive controls carry roles and labels, which the touch tests
-also rely on. No further standard has been set.
+VoiceOver works on iOS through SwiftUI's own accessibility; interactive
+controls carry labels and identifiers, which the UI tests also rely on. No
+further standard has been set.

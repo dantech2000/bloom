@@ -40,7 +40,7 @@ pub struct EnhancedSettings {
     /// in force in core when the settings are read.
     pub quality_tags: bool,
     /// The plugin's custom subtitle style for this user, in mpv's terms;
-    /// none when the plugin's styles are off (spec §7.3: the last source).
+    /// none when the plugin's styles are off (the last source).
     pub subtitle: Option<SubtitleLook>,
 }
 
@@ -73,7 +73,7 @@ const DARK_BOX: &str = "#99000000";
 
 /// The `sub-*` properties of the subtitle look, each from the first source
 /// that sets it: Bloom's own setting, else the system's caption style, else
-/// the Jellyfin Enhanced plugin's style (spec §7.3). A property none of
+/// the Jellyfin Enhanced plugin's style. A property none of
 /// them sets is left to mpv. ASS styling and image tracks ignore them all
 /// (mpv's `sub-ass-override` stays as it is).
 #[uniffi::export]

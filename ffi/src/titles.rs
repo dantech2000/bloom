@@ -106,7 +106,7 @@ mod tests {
 
     /// The time of the slowest text, the bridge's conversion to `MediaItem`
     /// included: the median of 21 runs of each, since a busy machine or a
-    /// paused runner stretches a single run (CLAUDE.md, timing in tests).
+    /// paused runner stretches a single run (core/src/test_time.rs).
     fn slowest(index: &TitleIndex, texts: &[&str]) -> (Duration, usize) {
         let (mut worst, mut found) = (Duration::ZERO, 0);
         for text in texts {

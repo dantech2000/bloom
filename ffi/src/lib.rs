@@ -1,7 +1,7 @@
-//! The Swift face of bloom-core for the native iOS app (spike S1 of
-//! specs/ios-native/plan.md).
+//! The Swift face of bloom-core for the native iOS app (it began as
+//! spike S1 of the native iOS plan; git history of specs/ios-native/plan.md).
 //!
-//! The rules of spec §5.1, in their first form:
+//! The rules of the bridge:
 //! - Core is blocking (ureq, threads). No call blocks Swift's thread pool:
 //!   each request runs on a small pool of Rust threads, and Swift awaits a
 //!   one-shot channel (`run`).
@@ -608,8 +608,8 @@ pub struct Segment {
 }
 
 /// A subtitle file the server serves beside the stream. The player fetches
-/// it on its own task when it is chosen, never on mpv's thread (CLAUDE.md:
-/// "Nothing on the mpv worker waits for the network").
+/// it on its own task when it is chosen, never on mpv's thread: a
+/// request there stops the position and every command after it.
 #[derive(uniffi::Record)]
 pub struct ExternalSubtitle {
     pub index: i64,
@@ -1409,7 +1409,7 @@ impl CastMock {
 #[cfg(feature = "cast-mock")]
 static CAST_MOCKS: Mutex<Vec<Arc<Mutex<bloom_core::chromecast::mock::MockState>>>> = Mutex::new(Vec::new());
 
-/// For a test of casting with the phone asleep (spec §8.4): every fake
+/// For a test of casting with the phone asleep: every fake
 /// device closes the socket it serves, as a socket that died while the app
 /// was suspended. The session connects again by itself. Never a real
 /// device: only the mocks of this process are in the list.

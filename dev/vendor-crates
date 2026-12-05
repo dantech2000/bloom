@@ -1,6 +1,7 @@
 #!/bin/sh
 # The vendored crates (vendor/gpui-pre-apple, vendor/gpui-pre-macos,
-# vendor/taffy) are the published crates with local changes. The changes
+# vendor/gpui-pre-platform, vendor/taffy) are the published crates with
+# local changes. The changes
 # are kept as one patch for each crate in vendor/patches, next to a table
 # of the versions (vendor/patches/crates.txt: name, version, SHA-256 of the
 # published .crate). vendor/README.md says what each change is for.

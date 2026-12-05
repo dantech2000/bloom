@@ -1,7 +1,7 @@
 import BloomCore
 import SwiftUI
 
-/// Connect to a server, then sign in (spec §8.1). System fields: the
+/// Connect to a server, then sign in. System fields: the
 /// address has the URL keyboard; the username is untyped with no
 /// correction (Daniel's choice); the password is a secure field.
 struct ConnectView: View {

@@ -1,6 +1,6 @@
 import XCTest
 
-/// The performance budget (spec §7; specs/ios-native/README.md,
+/// The performance budget (specs/ios-native/README.md,
 /// "Performance budget"): the hitches of a scroll, the cold launch, and
 /// the time and memory of the detail page and the player. Against
 /// dev/mock-jellyfin with extra films (BLOOM_MOCK_EXTRA_MOVIES), so the
@@ -171,7 +171,7 @@ final class Performance: XCTestCase {
 
     /// From Play on a detail page to the video on screen, then the player
     /// closed (paused first: a playing video keeps the app busy, and
-    /// XCUITest waits for an idle app before a tap, spec §18).
+    /// XCUITest waits for an idle app before a tap; specs/ios-native/README.md, "Working notes").
     func testOpenPlayer() {
         let app = launch()
         cards.firstMatch.tap()

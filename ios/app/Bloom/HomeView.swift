@@ -98,7 +98,7 @@ struct HomeView: View {
 }
 
 /// The hero: one slide a page, a swipe steps it, and it steps by itself
-/// every 7 s unless Reduce Motion or Low Power Mode is on (spec §8.2).
+/// every 7 s unless Reduce Motion or Low Power Mode is on.
 struct Hero: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion

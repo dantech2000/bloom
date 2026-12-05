@@ -28,7 +28,7 @@ struct BloomApp: App {
 }
 
 /// Holds the orientations the app allows. On an iPhone the pages are
-/// portrait and the player landscape, as in the GPUI app (spec §8.3); an
+/// portrait and the player landscape, as in the GPUI app; an
 /// iPad allows every orientation. Asking for portrait while landscape is
 /// still allowed leaves the scene where it is (spike S3, 2026-11-14), so
 /// the mask changes first and the request follows.
@@ -95,7 +95,7 @@ extension Words {
 }
 
 extension Font {
-    /// A display title (spec §7, Q2): Google Sans Bold, scaled with Dynamic
+    /// A display title (Q2 of specs/ios-native/README.md): Google Sans Bold, scaled with Dynamic
     /// Type like the text style it stands for.
     static func display(_ size: CGFloat, relativeTo style: Font.TextStyle = .largeTitle) -> Font {
         .custom("GoogleSans-Bold", size: size, relativeTo: style)

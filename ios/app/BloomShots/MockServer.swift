@@ -75,7 +75,7 @@ nonisolated enum MockServer {
 
     /// Waits until `condition` holds, polling; false at the deadline. A
     /// paused runner stretches the wait and the work alike, so the deadline
-    /// is generous (CLAUDE.md, "Timing in tests").
+    /// is generous (core/src/test_time.rs).
     static func wait(timeout: TimeInterval, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {

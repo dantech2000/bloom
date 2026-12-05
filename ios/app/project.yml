@@ -1,6 +1,5 @@
-# The native iOS app (specs/ios-native). Spike S1 for now: proves the
-# bridge (ios/BloomCore, made by dev/ios-core) links beside MPVUI and
-# works against dev/mock-jellyfin. `xcodegen generate` makes the project.
+# The native iOS app (specs/ios-native), over the bridge (ios/BloomCore,
+# made by dev/ios-core) and MPVUI. `xcodegen generate` makes the project.
 name: BloomNext
 options:
   bundleIdPrefix: dev.bloom
@@ -11,8 +10,8 @@ packages:
   BloomCore:
     path: ../BloomCore
   # mpv with the AVFoundation sample-buffer output, for Picture in Picture
-  # and AirPlay (spike S2, spec §17). MPVUI is MIT; its mpv build is GPL,
-  # fine for personal use (spec §2).
+  # and AirPlay (spike S2). MPVUI is MIT; its mpv build is GPL,
+  # fine for personal use.
   MPVUI:
     url: https://github.com/LePips/MPVUI.git
     exactVersion: 0.10.0
@@ -25,7 +24,7 @@ targets:
       # The roots mpv checks the server's certificate against (as on the Mac).
       - path: ../../assets/cacert.pem
         buildPhase: resources
-      # Google Sans for display titles (spec §7, Q2); SF for the rest.
+      # Google Sans for display titles (Q2 of specs/ios-native/README.md); SF for the rest.
       - path: ../../assets/fonts/GoogleSans-Bold.ttf
         buildPhase: resources
     dependencies:
@@ -55,7 +54,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         # Chromecasts are found with Bonjour on the local network; the
-        # sentence shows in the system's prompt (spec §8.4).
+        # sentence shows in the system's prompt.
         NSLocalNetworkUsageDescription: Bloom uses your local network to reach your Jellyfin server and to find Chromecasts.
         NSBonjourServices:
           - _googlecast._tcp

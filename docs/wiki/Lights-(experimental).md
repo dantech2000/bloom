@@ -2,7 +2,7 @@
 
 Bloom can dim your lights while a film plays, or let them follow the colours of the picture. At the end of the film each light gets back the brightness and the colour it had.
 
-> **Experimental.** This feature is new and can change. It is tested on one light, a Govee H6076 floor lamp. It is in development builds; it is not in a release yet. Tell us what works and what does not in the [issues](https://github.com/dantech2000/bloom/issues).
+> **Experimental.** This feature is new and can change. It is tested on one light, a Govee H6076 floor lamp. It is in releases since 0.1.7. Tell us what works and what does not in the [issues](https://github.com/dantech2000/bloom/issues).
 
 ## What you need
 

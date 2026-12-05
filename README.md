@@ -13,6 +13,10 @@ A native [Jellyfin](https://jellyfin.org) client for macOS, written in Rust. The
 interface is drawn with [GPUI](https://www.gpui.rs/) and video plays inside the
 window through an embedded [libmpv](https://mpv.io).
 
+The repository also holds a native iOS app (`ios/app`, SwiftUI over the Rust
+core, built with `dev/ios-next`). It is for the owner's own devices: it has no
+store release, and this README does not cover it.
+
 Bloom started as a fork of [jellyui](https://github.com/iamd3vil/jellyui) by
 iamd3vil. The first four commits of this repository are that project's.
 
@@ -47,7 +51,7 @@ iamd3vil. The first four commits of this repository are that project's.
 
 | Dependency | Notes |
 | --- | --- |
-| macOS | The app has only been built and run on macOS |
+| macOS | The Mac app has only been built and run on macOS |
 | Rust 1.97.1 | Pinned in `rust-toolchain.toml`; `rustup` installs it on the first build |
 | Xcode | For the Metal toolchain, `actool` for the app icon, and clang, swiftc and make for libmpv |
 | Python 3, git | `dev/build-mpv` builds libmpv from source into `vendor/mpv`; meson, ninja, cmake and pkgconf go into a venv there |
@@ -110,7 +114,7 @@ Servers, profiles, access tokens and downloads are in
 | `container` | `dev/jellyfin-local`: a Jellyfin in a container, with clips that ffmpeg makes | A test that writes to the server, or plays; needs a container engine that answers `docker` |
 
 `dev/jellyfin-local up`, `down` and `reset` start, stop and remove the
-container; its data is in `target/jellyfin-local`.
+container; its data is in `target/jellyfin-local-<image tag>`.
 
 ### Layout
 
@@ -118,7 +122,7 @@ container; its data is in `target/jellyfin-local`.
 | --- | --- |
 | `src/app.rs` | The root view: session, navigation, player state |
 | `src/views/` | Screens: sign-in, shell, home, library, detail, player |
-| `src/player.rs`, `src/pacing.rs`, `src/video_surface.rs` | The libmpv worker, the render thread and display sync |
+| `src/player/`, `src/pacing.rs`, `src/video_surface.rs` | The libmpv worker, the render thread and display sync |
 | `src/stream.rs`, `src/adaptive.rs` | Playback negotiation, quality, transcoding |
 | `src/syncplay/` | SyncPlay: the session with the player, and the panel |
 | `src/cast/`, `src/chromecast/`, `src/airplay/` | Playing on other devices |
@@ -129,7 +133,8 @@ container; its data is in `target/jellyfin-local`.
 | `core/src/brand.rs` | The name of the app, in one place |
 | `src/debug.rs` | The debug channel |
 | `dev/` | Scripts |
-| `vendor/gpui-pre-apple` | GPUI's macOS backend with two patches (backdrop blur, BGRA surfaces) |
+| `vendor/` | libmpv, Sparkle, and the GPUI crates with local changes ([vendor/README.md](vendor/README.md)) |
+| `ios/app`, `ffi/` | The native iOS app, and the bridge from Swift to `core/` |
 
 ## License
 

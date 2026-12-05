@@ -3,7 +3,7 @@ import Network
 import SwiftUI
 import UIKit
 
-/// Whether iOS lets the app use the local network (spec §8.4). Without
+/// Whether iOS lets the app use the local network. Without
 /// the permission the Bonjour browse finds nothing and says nothing, so a
 /// browse of the system's own (`NWBrowser`) watches for the refusal while
 /// the Play on sheet is open. The Mac has no such case.
@@ -89,7 +89,7 @@ struct LocalNetworkDenied: View {
     }
 }
 
-/// Keeps a cast going while the app is away (spec §8.4). The phone plays
+/// Keeps a cast going while the app is away. The phone plays
 /// no audio during a cast, so iOS suspends the app and the socket stops.
 /// When the app goes to the background, it asks for the background time
 /// iOS gives (about 30 s): a short trip to another app costs nothing. At
@@ -149,7 +149,7 @@ struct CastControls: View {
     @State private var volume: Double?
     @State private var streams: [StreamOption] = []
     /// Asked only when the device does not answer: a refusal of the local
-    /// network is the likely cause on a phone, and says so (spec §8.4).
+    /// network is the likely cause on a phone, and says so.
     @State private var network = LocalNetworkCheck()
 
     var body: some View {

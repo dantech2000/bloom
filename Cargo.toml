@@ -57,9 +57,9 @@ jiff = "0.2"
 raw-window-handle = "0.6"
 # Objective-C blocks, for the handlers of the media keys (src/nowplaying.rs).
 block = "0.1"
-# The two vendored GPUI crates (see [patch] and vendor/README.md), named
-# here so the app can call into them: the frame step on demand, and the
-# presented time of each draw.
+# Two of the vendored GPUI crates (see [patch] and vendor/README.md), named
+# here so the app can call into them: the presented time of each draw
+# (gpui-pre-apple), and the frame step on demand (gpui-pre-macos, below).
 gpui-pre-apple = "=0.3.4"
 
 # libmpv: on the Mac from vendor/mpv/lib, on iOS the XCFrameworks of
@@ -89,10 +89,11 @@ rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
-# Two GPUI crates of version 0.3.4 with small local changes; vendor/README.md
-# lists them, so an upgrade can apply them again: the Metal renderer with a
-# backdrop blur pass and the presented time of each draw, and the macOS
-# platform with the frame step on demand (`gpui_macos::wake_frame_sources`).
+# Three GPUI crates of version 0.3.4 and taffy 0.13.0, with small local
+# changes. vendor/patches holds each change as a patch, so an upgrade can
+# apply it again (vendor/README.md): the Metal renderer with a backdrop blur
+# pass and the presented time of each draw, and the macOS platform with the
+# frame step on demand (`gpui_macos::wake_frame_sources`).
 [patch.crates-io]
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }

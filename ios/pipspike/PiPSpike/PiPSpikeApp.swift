@@ -1,4 +1,5 @@
-// Spike S2 (specs/ios-native/plan.md): mpv through MPVUI with the
+// Spike S2 of the native iOS plan (git history of
+// specs/ios-native/plan.md): mpv through MPVUI with the
 // AVFoundation sample-buffer output, which is what iOS Picture in Picture
 // needs. A small bench: a stream, subtitles on or off, and hardware or
 // software decoding, so a run on the phone shows which ones play in PiP.

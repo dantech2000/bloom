@@ -2,7 +2,7 @@ import Foundation
 import MPVUI
 
 /// mpv through MPVUI, with the AVFoundation sample-buffer output: the
-/// picture Picture in Picture and AirPlay take (spike S2, spec §17). The
+/// picture Picture in Picture and AirPlay take (spike S2). The
 /// player model keeps the interface it had over MPVKit; this maps it onto
 /// MPVUI's `MPVPlayer`, which runs on the main actor.
 ///

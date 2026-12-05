@@ -1,7 +1,7 @@
 import BloomCore
 import SwiftUI
 
-/// The fixed tabs of spec §6.1: Home, Library, Downloads, Search. On an
+/// The fixed tabs: Home, Library, Downloads, Search. On an
 /// iPad the same tabs are a sidebar, with each library one click away.
 struct RootView: View {
     @State private var model = AppModel()
@@ -25,7 +25,7 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .bloomTheme()
         .task { await model.start() }
-        // One sheet at a time (CLAUDE.md, "One popup at a time"). A
+        // One sheet at a time, as the Mac has one popup at a time. A
         // presentation does not take the tint of the page under it.
         .sheet(item: sheet) { sheet in
             Group {
@@ -85,7 +85,7 @@ struct RootView: View {
         TabView(selection: $model.tab) {
             Tab("Home", systemImage: "house", value: AppTab.home) {
                 NavigationStack {
-                    // Offline, Home is the offline page (spec §16.9).
+                    // Offline, Home is the offline page.
                     if model.offline { OfflineHome() } else { HomeView() }
                 }
             }
@@ -101,8 +101,8 @@ struct RootView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
-        // What plays on another device, above the tab bar (spec §6.1);
-        // a server gone away comes first (spec §16.9), except on Home,
+        // What plays on another device, above the tab bar;
+        // a server gone away comes first, except on Home,
         // whose page says it already.
         .tabViewBottomAccessory(isEnabled: (model.offline && model.tab != .home) || model.remote != nil || model.castDevice != nil) {
             if model.offline && model.tab != .home {
@@ -116,7 +116,7 @@ struct RootView: View {
     }
 }
 
-/// The account button on each tab's root (spec §6.1).
+/// The account button on each tab's root.
 struct AccountButton: View {
     @Environment(AppModel.self) private var model
 
@@ -191,7 +191,7 @@ extension View {
     func toastHost() -> some View { modifier(ToastHost()) }
 }
 
-/// The app's toast (spec §6.3): glass, at the top, gone after 2.5 s.
+/// The app's toast: glass, at the top, gone after 2.5 s.
 struct Toast: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -270,7 +270,7 @@ struct OfflinePage: View {
 }
 
 /// The server is offline, in the tab bar's accessory (the Mac's top-bar
-/// chip, spec §16.9): its name and Retry; a tap elsewhere opens the
+/// chip): its name and Retry; a tap elsewhere opens the
 /// downloads.
 struct OfflineAccessory: View {
     @Environment(AppModel.self) private var model
