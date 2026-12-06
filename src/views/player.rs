@@ -1360,11 +1360,18 @@ impl Bloom {
         audio.push(self.timing_menu_item(crate::subtitles::Delay::Audio, cx));
         let mut subs = subs;
         subs.push(MenuItem::separator());
+        subs.push(self.second_subtitle_item(cx));
         subs.push(self.timing_menu_item(crate::subtitles::Delay::Subtitle, cx));
         if let Some((id, title)) = self.subs_playing()
             && let Some(search) = self.subs_search_item(&id, &title, cx)
         {
             subs.push(search);
+        }
+        if self.playback.playing.is_some() {
+            let handle = this.clone();
+            subs.push(MenuItem::new("subs.file", "Add subtitle file…").icon(gpui_icons::LucideIcon::FilePlus).on_click(move |_, _, cx| {
+                handle.update(cx, |t, cx| t.pick_subtitle_file(cx)).ok();
+            }));
         }
         self.subs_load_rights(cx);
         let mut settings = vec![MenuItem::label("settings.audio", "Audio")];
@@ -1372,6 +1379,7 @@ impl Bloom {
         settings.push(MenuItem::separator());
         settings.push(self.quality_menu_item(cx));
         settings.extend(self.version_menu_item(cx));
+        settings.extend(self.chapters_menu_item(cx));
         settings.push(MenuItem::separator());
         settings.push(MenuItem::label("settings.speed", "Playback speed"));
         for speed in crate::player::SPEEDS {
@@ -1403,4 +1411,119 @@ impl Bloom {
         self.playback.subtitle_menu
             .update(cx, |menu, cx| menu.set_items(subs, cx));
     }
+
+    /// The entry "Second subtitle" with the subtitle tracks mpv has: one
+    /// of them shows at the top of the picture, with the subtitle itself
+    /// (mpv's `secondary-sid`). A subtitle the server burns in or has not
+    /// sent as a file yet is no track of mpv's, so it is not in the list.
+    fn second_subtitle_item(&self, cx: &mut Context<Self>) -> MenuItem {
+        let this = cx.weak_entity();
+        let tracks: Vec<&crate::player::Track> =
+            self.playback.status.tracks.iter().filter(|t| t.kind == TrackKind::Sub).collect();
+        if tracks.is_empty() {
+            return MenuItem::new("subs.second", "Second subtitle").detail("No tracks").disabled(true);
+        }
+        let second = tracks.iter().find(|t| t.second()).map(|t| t.name().name);
+        let set = move |id: Option<i64>| {
+            let handle = this.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut gpui_kit::App| {
+                let value = id.map_or("no".to_string(), |id| id.to_string());
+                handle.update(cx, |t, _| t.player.set_property("secondary-sid", &value)).ok();
+            }
+        };
+        let mut items = vec![MenuItem::new("subs.second.none", "Off").radio(second.is_none()).on_click(set(None))];
+        for track in tracks {
+            let name = track.name();
+            items.push(
+                MenuItem::new(gpui_kit::SharedString::from(format!("subs.second.{}", track.id)), name.name)
+                    .detail(name.detail)
+                    .radio(track.second())
+                    // The subtitle itself cannot show twice.
+                    .disabled(track.selected)
+                    .on_click(set(Some(track.id))),
+            );
+        }
+        MenuItem::submenu("subs.second", "Second subtitle", items).detail(second.unwrap_or_else(|| "Off".into()))
+    }
+
+    /// The entry "Chapters" with the chapters of the item, each with its
+    /// start; a click goes there. None for an item with fewer than two.
+    fn chapters_menu_item(&self, cx: &mut Context<Self>) -> Option<MenuItem> {
+        let chapters = &self.queue.timeline.chapters;
+        if chapters.len() < 2 {
+            return None;
+        }
+        let this = cx.weak_entity();
+        let items: Vec<MenuItem> = chapters
+            .iter()
+            .enumerate()
+            .map(|(n, chapter)| {
+                let handle = this.clone();
+                let name = if chapter.name.is_empty() { format!("Chapter {}", n + 1) } else { chapter.name.clone() };
+                MenuItem::new(gpui_kit::SharedString::from(format!("settings.chapter.{n}")), name)
+                    .detail(format_duration(chapter.start_secs() as i64))
+                    .on_click(move |_, _, cx| {
+                        handle.update(cx, |t, cx| t.seek_to_chapter(n, cx)).ok();
+                    })
+            })
+            .collect();
+        Some(MenuItem::submenu("settings.chapters", "Chapters", items).detail(chapters.len().to_string()))
+    }
+
+    /// Goes to the start of a chapter of the item, by its place in the
+    /// list; the group follows, as with the seek bar.
+    pub(crate) fn seek_to_chapter(&mut self, n: usize, cx: &mut Context<Self>) {
+        if let Some(secs) = self.queue.timeline.chapters.get(n).map(|c| c.start_secs()) {
+            self.request_seek_to(secs, cx);
+        }
+    }
+
+    /// Lets the user choose a subtitle file of this Mac and shows it on
+    /// the item that plays. mpv reads the file where it is; the app keeps
+    /// no copy and removes nothing.
+    pub fn pick_subtitle_file(&mut self, cx: &mut Context<Self>) {
+        let Some(item_id) = self.playback.playing.as_ref().map(|i| i.id.clone()) else { return };
+        let chosen = cx.prompt_for_paths(gpui_kit::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Add subtitle".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            this.update(cx, |this, cx| this.add_subtitle_file(&item_id, &path, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Shows the subtitle file `path` on the item `item_id`, when that
+    /// item still plays and the file has the extension of a subtitle.
+    pub(crate) fn add_subtitle_file(&mut self, item_id: &str, path: &std::path::Path, cx: &mut Context<Self>) {
+        if self.playback.playing.as_ref().is_none_or(|i| i.id != item_id) {
+            return;
+        }
+        let Some(title) = local_subtitle_title(path) else {
+            self.toast("Not a subtitle file", "Choose an SRT, ASS, SSA, VTT, SUP, IDX or MKS file.", cx);
+            return;
+        };
+        self.stream.chose(crate::stream::Chosen::Subtitle);
+        // A file of the server that is still on its way is not the choice
+        // any more.
+        self.player.subtitle_chosen(None);
+        self.player.command("sub-add", &[&path.to_string_lossy(), "select", &title]);
+    }
+}
+
+/// The extensions of the subtitle files mpv reads from a disk.
+const LOCAL_SUBTITLES: [&str; 8] = ["srt", "ass", "ssa", "vtt", "sup", "idx", "mks", "smi"];
+
+/// The name of a subtitle file of this Mac in the menu: the name of the
+/// file. None for a file that is no subtitle by its extension.
+pub(crate) fn local_subtitle_title(path: &std::path::Path) -> Option<String> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    LOCAL_SUBTITLES.contains(&extension.as_str()).then(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))?
+}
+
+impl Bloom {
 }

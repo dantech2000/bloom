@@ -1571,6 +1571,32 @@ fn a_subtitle_file_that_comes_late_does_not_replace_the_last_choice() {
     player.stop();
 }
 
+/// mpv calls the subtitle and the second subtitle both "selected" and
+/// tells them apart by `main-selection`.
+#[test]
+fn the_second_subtitle_is_told_from_the_first_by_mpvs_selection_order() {
+    let json = r#"[
+        {"id":1,"type":"sub","selected":true,"main-selection":0},
+        {"id":2,"type":"sub","selected":true,"main-selection":1},
+        {"id":3,"type":"sub","selected":false},
+        {"id":1,"type":"audio","selected":true,"main-selection":1}
+    ]"#;
+    let tracks: Vec<Track> = serde_json::from_str(json).unwrap();
+    assert_eq!(tracks.iter().map(Track::second).collect::<Vec<_>>(), vec![false, true, false, false]);
+}
+
+/// A file of this Mac is a subtitle by its extension, whatever its case,
+/// and has the name of the file in the menu.
+#[test]
+fn a_local_subtitle_file_is_known_by_its_extension() {
+    use crate::views::player::local_subtitle_title as title;
+    use std::path::Path;
+    assert_eq!(title(Path::new("/films/A Film.en.SRT")), Some("A Film.en.SRT".to_string()));
+    assert_eq!(title(Path::new("/films/a.idx")), Some("a.idx".to_string()));
+    assert_eq!(title(Path::new("/films/a.mkv")), None);
+    assert_eq!(title(Path::new("/films/srt")), None);
+}
+
 /// A chosen file the worker fetches is the choice of the load when the
 /// load has none on record, and a later choice on record stays.
 #[test]

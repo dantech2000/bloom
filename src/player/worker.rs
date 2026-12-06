@@ -614,6 +614,9 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
                         let _ = mpv.set_property("video-sync", pacing::video_sync(group));
                     }
                     worker.subtitles = req.subtitles.clone();
+                    // The second subtitle is a choice for one load: the
+                    // track ids of the next file are its own.
+                    let _ = mpv.set_property("secondary-sid", "no");
                     // A subtitle chosen while this load was on its way to
                     // the worker named a file nobody fetched (no item
                     // played yet): it must not keep the file that starts
@@ -1149,8 +1152,10 @@ pub(super) fn handle_event(
                 ("path", PropertyData::Str(path)) if mine => status.path = Some(path.to_string()),
                 ("track-list", PropertyData::Str(json)) if mine => {
                     let tracks: Vec<Track> = serde_json::from_str(json).unwrap_or_default();
-                    let tracks: Vec<Track> =
+                    let mut tracks: Vec<Track> =
                         tracks.into_iter().filter(|t| t.kind != TrackKind::Video).collect();
+                    // mpv marks the second subtitle as selected too.
+                    tracks.iter_mut().filter(|t| t.second()).for_each(|t| t.selected = false);
                     if tracks != status.tracks {
                         status.tracks = tracks;
                         status.tracks_version += 1;

@@ -23,7 +23,9 @@ library, the settings, the playlists and the plugin's data back as they
 were at the start; GET /mock/remote lists the play commands sent to other
 sessions; GET /mock/counts counts the library pages and searches served;
 POST /mock/search?hold=1 holds every search answer until ?hold=0;
-GET /mock/accept-language gives the Accept-Language of the last request.
+GET /mock/accept-language gives the Accept-Language of the last request;
+POST /mock/subtitle-extras gives an item three chapters and a second
+subtitle file.
 POST /mock/folders adds a library of folders (until the next reset).
 
 BLOOM_MOCK_EXTRA_MOVIES=N adds N films ("The Extra Reel 1" ...) to the
@@ -53,6 +55,10 @@ SERVER_ID = "mock"
 QUICK = {"polls": 0}
 # POST /mock/fresh: a user who has watched nothing (no Next Up).
 FRESH = {"on": False}
+# POST /mock/subtitle-extras: an item with a clip has three chapters and a
+# second subtitle file (Spanish, stream 5), for the second subtitle and
+# the chapter list of the players. /mock/reset turns it off.
+EXTRAS = {"on": False}
 USER_ID = "u1"
 USER_NAME = "tester"
 TOKEN = "mock-token"
@@ -658,6 +664,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, REMOTE)
         if method == "GET" and lower == "/mock/playbackinfo":
             return self.send(200, PLAYBACK_ASKS)
+        if method == "POST" and lower == "/mock/subtitle-extras":
+            EXTRAS["on"] = True
+            return self.send(204)
         if method == "POST" and lower == "/mock/fresh":
             # A new user: nothing played or started, so Continue Watching
             # and Next Up are empty (until the next reset).
@@ -724,6 +733,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_file(os.environ["BLOOM_MOCK_CLIP"])
         if re.fullmatch(r"/videos/[0-9a-f]{32}/[0-9a-f]{32}/subtitles/\d+/0/stream\.srt", lower) and os.environ.get("BLOOM_MOCK_CLIP"):
             srt = "1\n00:00:01,000 --> 00:02:59,000\nA subtitle from the mock server.\n\n"
+            if "/subtitles/5/" in lower:
+                srt = "1\n00:00:01,000 --> 00:02:59,000\nUn subtítulo del servidor.\n\n"
             return self.send(200, srt.encode(), "text/plain; charset=utf-8")
         if lower == "/system/info/public":
             return self.send(200, {"Id": SERVER_ID, "ServerName": "Mock Jellyfin", "Version": "10.11.0",
@@ -809,8 +820,12 @@ class Handler(BaseHTTPRequestHandler):
                     {"Type": "Subtitle", "Index": 5, "Codec": "subrip", "Language": "spa", "Title": "SDH", "DisplayTitle": "Spanish · SDH · SRT",
                      "IsHearingImpaired": True, "IsTextSubtitleStream": True},
                 ]
+                extras = {}
+                if EXTRAS["on"]:
+                    extras["Chapters"] = [{"StartPositionTicks": 0, "Name": "Opening"}, {"StartPositionTicks": 600_000_000, "Name": ""},
+                                          {"StartPositionTicks": 1_200_000_000, "Name": "The end"}]
                 return self.send(200, dict(public(item), MediaSources=[{"Id": item["Id"], "Container": "mkv", "Size": 18_400_000_000,
-                                                                        "MediaStreams": streams}]))
+                                                                        "MediaStreams": streams}], **extras))
             return self.send(200, public(item)) if item else self.send(404)
         if lower == "/useritems/resume" or lower.endswith("/items/resume"):
             resumable = [i for i in all_items() if i.get("UserData", {}).get("PlaybackPositionTicks")]
@@ -951,6 +966,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, version_playback(match[1], body))
         if match and match[1] in ITEMS and os.environ.get("BLOOM_MOCK_CLIP"):
             item = match[1]
+            files = [{
+                "Type": "Subtitle", "Index": 2, "Codec": "subrip", "Language": "eng",
+                "DisplayTitle": "English · SRT", "IsExternal": True,
+                "DeliveryMethod": "External",
+                "DeliveryUrl": f"/Videos/{item}/{item}/Subtitles/2/0/Stream.srt",
+            }]
+            if EXTRAS["on"]:
+                files.append({
+                    "Type": "Subtitle", "Index": 5, "Codec": "subrip", "Language": "spa",
+                    "DisplayTitle": "Spanish · SRT", "IsExternal": True,
+                    "DeliveryMethod": "External",
+                    "DeliveryUrl": f"/Videos/{item}/{item}/Subtitles/5/0/Stream.srt",
+                })
             return self.send(200, {
                 "PlaySessionId": "mock-session",
                 "MediaSources": [{
@@ -958,12 +986,7 @@ class Handler(BaseHTTPRequestHandler):
                     "SupportsDirectPlay": True,
                     "SupportsDirectStream": True,
                     "SupportsTranscoding": True,
-                    "MediaStreams": [{
-                        "Type": "Subtitle", "Index": 2, "Codec": "subrip", "Language": "eng",
-                        "DisplayTitle": "English · SRT", "IsExternal": True,
-                        "DeliveryMethod": "External",
-                        "DeliveryUrl": f"/Videos/{item}/{item}/Subtitles/2/0/Stream.srt",
-                    }],
+                    "MediaStreams": files,
                 }],
             })
         # Playlists: made, filled, moved, renamed (kept for this run).
@@ -1296,6 +1319,7 @@ def reset():
     ORDER[:] = start["order"]
     REMOTE.clear()
     PLAYBACK_ASKS.clear()
+    EXTRAS["on"] = False
     for key in COUNTS:
         COUNTS[key] = 0
     QUICK["polls"] = 0

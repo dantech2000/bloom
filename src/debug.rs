@@ -147,7 +147,7 @@ pub fn setting_socket() -> String {
 /// answer to an unknown one. A new verb goes here too.
 const COMMANDS: &[&str] = &[
     "home", "back", "search", "library", "item", "resize", "scroll", "hero", "hover-card", "play",
-    "stop", "track", "tracks", "mute", "playall", "next", "libraries", "previous", "enqueue",
+    "stop", "track", "tracks", "chapter", "mute", "playall", "next", "libraries", "previous", "enqueue",
     "hover", "queue", "pip", "window-front", "window-back", "pause", "seek", "admin", "meta", "admin-edit", "admin-config",
     "admin-discard", "write", "admin-save", "admin-dialog", "connect", "authorize",
     "authorize-close", "je", "tags", "show", "scrub", "type", "a11y", "menu", "settings",
@@ -331,8 +331,16 @@ impl Bloom {
             // A track by its server index, as the menus pick one: `track sub
             // <index|off>`, `track audio <index>`. `tracks` prints them.
             "track" => {
-                let usage = "error: usage: track sub <index|off> | track audio <index>";
+                let usage = "error: usage: track sub <index|off> | track audio <index> | track second <mpv id|off> | track file <path>";
                 let (kind, which) = rest.split_once(' ').unwrap_or((rest, ""));
+                // A subtitle file of this Mac, as the menu entry adds it.
+                if kind == "file" {
+                    let Some(id) = self.playback.playing.as_ref().map(|i| i.id.clone()) else {
+                        return "error: nothing plays".into();
+                    };
+                    self.add_subtitle_file(&id, std::path::Path::new(which), cx);
+                    return self.debug_tracks();
+                }
                 let index = match which {
                     "off" => -1,
                     n => match n.parse::<i64>() {
@@ -346,6 +354,12 @@ impl Bloom {
                     .is_some_and(|r| r.play_method == crate::stream::PlayMethod::Transcode);
                 match kind {
                     "sub" => self.stream_subtitle(index),
+                    // The second subtitle, by mpv's id (the number after
+                    // "sub:" in the list).
+                    "second" => {
+                        let value = if index < 0 { "no".to_string() } else { index.to_string() };
+                        self.player.set_property("secondary-sid", &value);
+                    }
                     "audio" if transcode => self.stream_reload(Some(index), None),
                     // Direct play: mpv's own tracks, in the file's order.
                     "audio" => {
@@ -359,6 +373,11 @@ impl Bloom {
                 return self.debug_tracks();
             }
             "tracks" => return self.debug_tracks(),
+            // What a click on an entry of the gear menu's "Chapters" does.
+            "chapter" => match rest.parse::<usize>() {
+                Ok(n) if n >= 1 && n <= self.queue.timeline.chapters.len() => self.seek_to_chapter(n - 1, cx),
+                _ => return format!("error: usage: chapter <1..{}>", self.queue.timeline.chapters.len()),
+            },
             // Mutes this instance, for a test member that only follows a group.
             "mute" => {
                 self.playback.muted = true;
@@ -1279,7 +1298,7 @@ impl Bloom {
                 };
                 format!(
                     "{}{}:{} index={} codec={} title={:?} lang={:?}{}",
-                    if t.selected { "*" } else { " " },
+                    if t.selected { "*" } else if t.second() { "+" } else { " " },
                     t.kind,
                     t.id,
                     index.map_or("-".to_string(), |i| i.to_string()),
