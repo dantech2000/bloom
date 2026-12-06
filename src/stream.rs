@@ -668,8 +668,9 @@ impl Bloom {
     }
 
     /// A subtitle file the user chose did not come (a server before 12.2
-    /// cannot serve a VobSub as a file): the item loads again with the
-    /// track burned in, once. Not for a file the server sends as it is:
+    /// cannot serve a VobSub as a file; a newer one refuses a VobSub
+    /// sidecar once, which `fetch_subtitle_file` asks for again): the
+    /// item loads again with the track burned in, once. Not for a file the server sends as it is:
     /// the server burns nothing into that, so a load would change nothing.
     pub fn subtitle_file_failed(&mut self, index: i64) {
         let Some(resolved) = self.stream_resolved() else { return };
@@ -1024,6 +1025,9 @@ impl Bloom {
             return;
         }
         self.stream.chose(Chosen::Subtitle);
+        // A file of another subtitle that is still on its way is not
+        // shown when it comes, and not burned in when it does not.
+        self.player.subtitle_chosen((index >= 0).then_some(index));
         let burned = resolved.burned_subtitle.is_some();
         if index < 0 {
             if burned {
@@ -1067,7 +1071,11 @@ impl Bloom {
         let Some(resolved) = self.stream_resolved().filter(|r| r.play_method == PlayMethod::Transcode) else {
             match kind {
                 TrackKind::Audio => self.stream.chose(Chosen::Audio),
-                _ => self.stream.chose(Chosen::Subtitle),
+                _ => {
+                    self.stream.chose(Chosen::Subtitle);
+                    // mpv picks the track; a file on its way is not it.
+                    self.player.subtitle_chosen(None);
+                }
             }
             // mpv's properties of the tracks have the names of the types.
             self.player.command("cycle", &[&kind.to_string()]);

@@ -54,8 +54,17 @@ final class PlayerModel {
     /// The Play on sheet over the video.
     var showPlayOn = false
     var scrubbing: Double?
-    /// A server subtitle being fetched, by its index.
-    var fetchingSubtitle: Int64?
+    /// The server subtitles being fetched, by their indexes.
+    var fetchingSubtitles: Set<Int64> = []
+    /// The server subtitle the user chose last, by its index; nil after
+    /// "Off" or a track of mpv's own. A film's first subtitle can take the
+    /// server over a minute, and the files of every choice made in that
+    /// time come together: only this one is shown when it comes (the
+    /// Mac's `Fetching::chosen`, specs/image-subtitles-12.4.md).
+    private var wantedSubtitle: Int64?
+    /// Files added without being shown: a restart of the file adds them
+    /// back the same way.
+    private var quietSubtitles: Set<String> = []
     /// Closed by the end of the last item.
     var finished = false {
         didSet { if finished, !oldValue { onFinish?() } }
@@ -248,6 +257,10 @@ final class PlayerModel {
         keptTracks = nil
         subtitlesToRestore = keep?.files ?? []
         addedSubtitles = []
+        // The choice and the fetches are of one load.
+        wantedSubtitle = nil
+        fetchingSubtitles = []
+        if keep == nil { quietSubtitles = [] }
         favorite = info.item.favorite
         // A delay belongs to one file (the Mac keeps it per item).
         audioDelay = 0
@@ -757,7 +770,7 @@ final class PlayerModel {
             subtitlesToRestore = []
             for file in files {
                 NSLog("PLAYER: subtitle file added after the load (position %.1f of %.1f)", new.position, new.duration)
-                mpv?.addSubtitle(path: file.path, title: file.title)
+                mpv?.addSubtitle(path: file.path, title: file.title, select: !quietSubtitles.contains(file.path))
                 addedSubtitles.append(file)
             }
         }
@@ -1102,6 +1115,8 @@ final class PlayerModel {
 
     func selectSubtitle(_ track: Mpv.Track?) {
         releaseControls()
+        // A server file still on its way is not the choice any more.
+        wantedSubtitle = nil
         mpv?.set(property: "sid", track.map { "\($0.id)" } ?? "no")
         report(.progress)
     }
@@ -1154,34 +1169,56 @@ final class PlayerModel {
     /// to make, and mpv must not wait for that.
     func selectServerSubtitle(_ subtitle: ExternalSubtitle) async {
         guard let info, let url = URL(string: subtitle.url) else { return }
-        fetchingSubtitle = subtitle.index
-        defer { fetchingSubtitle = nil }
+        wantedSubtitle = subtitle.index
+        // A file on its way is not fetched twice: the choice above counts
+        // when it comes.
+        guard !fetchingSubtitles.contains(subtitle.index) else { return }
+        fetchingSubtitles.insert(subtitle.index)
+        // The marks of a later load are its own.
+        defer { if isCurrent(info) { fetchingSubtitles.remove(subtitle.index) } }
         let request = Self.request(url, header: info.httpHeader)
+        let ext = Self.subtitleExtension(subtitle.url)
+        let image = ["sup", "mks"].contains(ext)
         do {
             // To a file, not into memory: an image track (PGS, VobSub) is
             // 10 to 60 MB, and the move below is a rename, not a write.
-            let (download, response) = try await URLSession.shared.download(for: request)
+            var (download, response) = try await URLSession.shared.download(for: request)
+            // Jellyfin (12.1 to 12.4) refuses the first request for a VobSub
+            // sidecar in an `.mks` and has the file for the second (the
+            // Mac's `fetch_subtitle_file`): an image file is asked for
+            // once more after a 400.
+            if image, (response as? HTTPURLResponse)?.statusCode == 400, isCurrent(info) {
+                try? FileManager.default.removeItem(at: download)
+                NSLog("PLAYER: the image subtitle %lld was refused once (400); asked for again", subtitle.index)
+                (download, response) = try await URLSession.shared.download(for: request)
+            }
             defer { try? FileManager.default.removeItem(at: download) }
             guard isCurrent(info) else { return }
             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            let ext = Self.subtitleExtension(subtitle.url)
             let file = FileManager.default.temporaryDirectory.appending(path: "sub-\(info.itemId)-\(subtitle.index).\(ext)")
             try? FileManager.default.removeItem(at: file)
             try FileManager.default.moveItem(at: download, to: file)
-            NSLog("PLAYER: subtitle file %@ ready=%d", file.lastPathComponent, (state.duration > 0 && !state.buffering) ? 1 : 0)
+            // Shown only when it is still the choice: the user may have
+            // chosen another subtitle, or none, while it was on its way.
+            let select = wantedSubtitle == subtitle.index
+            if select { quietSubtitles.remove(file.path) } else { quietSubtitles.insert(file.path) }
+            NSLog("PLAYER: subtitle file %@ ready=%d select=%d", file.lastPathComponent,
+                  (state.duration > 0 && !state.buffering) ? 1 : 0, select ? 1 : 0)
             // `sub-add` on a file that is not ready yet is lost: it waits.
             if state.duration > 0, !state.buffering {
-                mpv?.addSubtitle(path: file.path, title: subtitle.title)
+                mpv?.addSubtitle(path: file.path, title: subtitle.title, select: select)
                 addedSubtitles.append((file.path, subtitle.title))
-            } else {
+            } else if !subtitlesToRestore.contains(where: { $0.path == file.path }) {
+                // Once: a file that waits here can be chosen and fetched again.
                 subtitlesToRestore.append((file.path, subtitle.title))
             }
         } catch {
             guard isCurrent(info) else { return }
             // A subtitle that does not come is not fatal: the film plays on.
             // An image subtitle (PGS, VobSub) is drawn into the video by the
-            // server instead, once (the Mac's `subtitle_file_failed`).
-            if ["sup", "mks"].contains(Self.subtitleExtension(subtitle.url)), !burnedIn.contains(info.itemId) {
+            // server instead, once (the Mac's `subtitle_file_failed`), when
+            // it is still the one the user wants.
+            if image, wantedSubtitle == subtitle.index, !burnedIn.contains(info.itemId) {
                 burnedIn.insert(info.itemId)
                 NSLog("PLAYER: the image subtitle %lld did not come; the server burns it in", subtitle.index)
                 chosenSubtitle = subtitle.index

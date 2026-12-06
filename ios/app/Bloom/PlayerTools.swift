@@ -49,7 +49,7 @@ struct PlayerTools: View {
                     Section("From the server") {
                         ForEach(model.serverSubtitles, id: \.index) { subtitle in
                             let name = model.name(of: subtitle)
-                            TrackEntry(name: model.fetchingSubtitle == subtitle.index ? TrackName(name: name.name, detail: "Loading…") : name, on: false) {
+                            TrackEntry(name: model.fetchingSubtitles.contains(subtitle.index) ? TrackName(name: name.name, detail: "Loading…") : name, on: false) {
                                 model.releaseControls(); Task { await model.selectServerSubtitle(subtitle) }
                             }
                         }

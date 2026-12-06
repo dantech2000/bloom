@@ -614,6 +614,12 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
                         let _ = mpv.set_property("video-sync", pacing::video_sync(group));
                     }
                     worker.subtitles = req.subtitles.clone();
+                    // A subtitle chosen while this load was on its way to
+                    // the worker named a file nobody fetched (no item
+                    // played yet): it must not keep the file that starts
+                    // shown off the picture. A choice whose command comes
+                    // after this load stands again (`choice_stands`).
+                    shared.fetching.lock().unwrap().chosen = None;
                     worker.generation = generation;
                     worker.forget_subtitles();
                     worker.scheduled = None;
@@ -788,6 +794,7 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
                 }
                 Cmd::FetchSubtitle(file) => {
                     if let Some(active) = session.as_ref() {
+                        choice_stands(&mut shared.fetching.lock().unwrap(), worker.generation, file.index);
                         fetch_subtitles(
                             shared.clone(),
                             worker.tx.clone(),
