@@ -28,6 +28,8 @@ struct DetailView: View {
     @State private var versions: [MediaVersion] = []
     @State private var version: String?
     @State private var audio: Int64?
+    /// The sizes a download of this item can have ("Download as" in More).
+    @State private var sizes: [DownloadChoice] = []
     @State private var subtitle: Int64?
     /// The show and the season of an episode or a season page, for the
     /// links in its title (the Mac's series and season links).
@@ -309,7 +311,7 @@ struct DetailView: View {
                     }
                     if shown.playable, shown.absent == nil, model.prefs.canDownload {
                         captioned(downloadWord) {
-                            DownloadButton(item: shown, disc: true, version: version).buttonStyle(DiscButtonStyle())
+                            DownloadButton(item: shown, disc: true, version: version, audio: audio, subtitle: subtitle).buttonStyle(DiscButtonStyle())
                         }
                     }
                     captioned("More") { more }
@@ -382,6 +384,18 @@ struct DetailView: View {
             Section {
                 rating("I like this", symbol: "hand.thumbsup", likes: true)
                 rating("Not for me", symbol: "hand.thumbsdown", likes: false)
+            }
+            // The size of this one download; a tap on Download takes the
+            // size of Settings › Downloads.
+            if sizes.count > 1, shown.absent == nil, model.prefs.canDownload, Downloads.shared.entry(shown.id) == nil {
+                Menu("Download as", systemImage: "arrow.down.circle") {
+                    ForEach(sizes, id: \.label) { size in
+                        Button(DownloadAction.name(size)) {
+                            DownloadAction.start(shown, model: model, version: version, quality: size.bitrate.map { Int64(clamping: $0) } ?? 0,
+                                                 audio: audio, subtitle: subtitle)
+                        }
+                    }
+                }
             }
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
             if let web = shown.webUrl, let url = URL(string: web) {
@@ -465,6 +479,9 @@ struct DetailView: View {
                 // Every version comes with its file; the item's own shows first.
                 versions = (try? await server.mediaVersions(itemId: item.id)) ?? []
                 file = (versions.first(where: \.isDefault) ?? versions.first)?.file
+                if model.prefs.canDownload {
+                    sizes = (try? await server.downloadChoices(itemId: item.id, mediaSourceId: version)) ?? []
+                }
                 if file == nil { streams = (try? await server.streams(itemId: item.id)) ?? [] }
             }
             if model.enhanced?.bookmarks == true, detail.item.playable {

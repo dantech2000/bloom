@@ -44,6 +44,12 @@ final class Preferences {
         didSet { store.set(downloadsAtOnce, forKey: "downloadsAtOnce") }
     }
 
+    /// The size of a download in bits per second: the server makes a
+    /// smaller copy of a file over it. 0 downloads each file as it is.
+    var downloadQuality: Int {
+        didSet { store.set(downloadQuality, forKey: "downloadQuality") }
+    }
+
     /// The space all downloads may take, in GB; 0 for no limit.
     var downloadLimitGB: Int {
         didSet { store.set(downloadLimitGB, forKey: "downloadLimitGB") }
@@ -101,6 +107,7 @@ final class Preferences {
         downloadOverCellular = store.bool(forKey: "downloadOverCellular")
         downloadsAtOnce = min(max(store.integer(forKey: "downloadsAtOnce"), 1), 2)
         downloadLimitGB = max(0, store.integer(forKey: "downloadLimitGB"))
+        downloadQuality = max(0, store.integer(forKey: "downloadQuality"))
         maxBitrate = UInt64(max(0, store.integer(forKey: "maxBitrate")))
         cellularMaxBitrate = UInt64(max(0, store.integer(forKey: "cellularMaxBitrate")))
         autoSkipIntro = store.bool(forKey: "autoSkipIntro")

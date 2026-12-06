@@ -14,6 +14,7 @@ struct DownloadEntry: Codable, Identifiable {
     /// still has it; the decoder passes over it.
     private enum CodingKeys: String, CodingKey {
         case item, segments, file, url, state, received, total, resumeData, server, size, reason, recovered, estimate, mediaSourceId
+        case quality, playSession, runtime, audioIndex, subtitleIndex
     }
 
     /// The server and the item: two servers can know one item id.
@@ -46,8 +47,29 @@ struct DownloadEntry: Codable, Identifiable {
     var recovered: Bool?
     /// The server's estimate of the size, before the first answer gives it.
     var estimate: Int64?
+    /// The size asked for, in bits per second (Settings › Downloads, or the
+    /// menu of the Download button); nil is the file as it is. A new try
+    /// asks for the same.
+    var quality: Int64?
+    /// Set for a smaller copy the server makes: the id of its conversion
+    /// on the server. The answer has no length and takes no range, so the
+    /// copy starts again when it stops.
+    var playSession: String?
+    /// How long the item plays, to check a copy at its end.
+    var runtime: Double?
+    /// The tracks of the detail page for a copy: its sound, and the
+    /// subtitle drawn into its picture.
+    var audioIndex: Int64?
+    var subtitleIndex: Int64?
 
-    var progress: Double { total > 0 ? Double(received) / Double(total) : 0 }
+    var isCopy: Bool { playSession != nil }
+    /// A copy has no size until its end: its part of the estimate, and
+    /// never full before the file is checked.
+    var progress: Double {
+        if total > 0 { return Double(received) / Double(total) }
+        guard isCopy, let estimate, estimate > 0 else { return 0 }
+        return min(0.99, Double(received) / Double(estimate))
+    }
     /// The bytes it takes on the device, or will.
     var bytes: Int64 { max(total, received) }
     /// What a running download will take in all: its size, or the estimate
@@ -326,14 +348,18 @@ final class Downloads {
     /// or nil. `server` must be the active one: the entry records the
     /// active server's id.
     @discardableResult
-    func download(_ item: MediaItem, server: Server, version: String? = nil) async -> String? {
+    func download(_ item: MediaItem, server: Server, version: String? = nil, quality: Int64? = nil,
+                  audio: Int64? = nil, subtitle: Int64? = nil) async -> String? {
         guard AppModel.current?.server === server else { return Self.serverChanged }
         guard entry(item.id) == nil else { return nil }
         guard Self.safeId(item.id) else { return "The item's id is not safe for a file name." }
         let serverId = activeServer
         if let serverId, !Self.safeId(serverId) { return "The server's id is not safe for a file name." }
+        // The size: the one named (0 is the file as it is), else the setting.
+        let asked = [quality ?? Int64(Preferences.shared.downloadQuality)].first { $0 > 0 }
         do {
-            let info = try await server.downloadInfo(itemId: item.id, mediaSourceId: version)
+            let info = try await server.downloadInfo(itemId: item.id, mediaSourceId: version, maxBitrate: asked.map(UInt64.init),
+                                                     audioIndex: audio, subtitleIndex: subtitle)
             // A switch of server while the server answered: the id is stale.
             guard AppModel.current?.server === server, activeServer == serverId else { return Self.serverChanged }
             guard entry(item.id) == nil else { return nil } // a second tap while the first asked
@@ -347,6 +373,11 @@ final class Downloads {
                                       authorization: info.authorization, state: .downloading, server: serverId)
             entry.estimate = estimate > 0 ? estimate : nil
             entry.mediaSourceId = version
+            entry.quality = asked
+            entry.playSession = info.playSessionId
+            entry.runtime = info.runtimeSecs
+            entry.audioIndex = audio
+            entry.subtitleIndex = subtitle
             entries.append(entry)
             writeRecord(entry)
             start(entry, resumeData: nil)
@@ -374,6 +405,16 @@ final class Downloads {
             return
         }
         tasks[key] = nil
+        // A copy has nothing to go on from: the server's work ends too.
+        if let index = entries.firstIndex(where: { $0.id == key }), entries[index].isCopy {
+            task.cancel()
+            forget(key)
+            entries[index].state = .paused
+            entries[index].resumeData = nil
+            endCopy(entries[index])
+            save()
+            return
+        }
         task.cancel { [weak self] data in
             Task { @MainActor in
                 guard let self, let index = self.entries.firstIndex(where: { $0.id == key }) else { return }
@@ -384,6 +425,13 @@ final class Downloads {
         }
     }
 
+    /// Ends the server's conversion of a copy (a pause, a failure, a
+    /// removal, the end): the server would go on to the end of the film.
+    private func endCopy(_ entry: DownloadEntry) {
+        guard let id = entry.playSession, isOfActiveServer(entry), let server = AppModel.current?.server else { return }
+        Task { try? await server.endTranscode(playSessionId: id) }
+    }
+
     /// Resume (from where it was) or Try again (a failed download, or one
     /// with no address left: the server is asked again and the file comes
     /// anew). The sentence of a failure, or nil.
@@ -392,7 +440,8 @@ final class Downloads {
         guard let index = entries.firstIndex(where: { $0.id == key }), entries[index].state != .done,
               entries[index].state != .downloading else { return nil }
         let entry = entries[index]
-        let fresh = entry.state == .failed || entry.url.isEmpty
+        // A copy starts again in any case: its answer takes no range.
+        let fresh = entry.state == .failed || entry.url.isEmpty || entry.isCopy
         // A paused download with no resume data after a start of the app
         // asks the server for the header again and goes on from its address.
         if !fresh, entry.resumeData == nil, entry.authorization.isEmpty {
@@ -419,8 +468,14 @@ final class Downloads {
         guard isOfActiveServer(entry) else { return Self.otherServer }
         guard let server else { return "The server cannot be reached." }
         do {
-            let info = try await server.downloadInfo(itemId: entry.item.id, mediaSourceId: entry.mediaSourceId)
+            let info = try await server.downloadInfo(itemId: entry.item.id, mediaSourceId: entry.mediaSourceId,
+                                                     maxBitrate: entry.quality.map(UInt64.init),
+                                                     audioIndex: entry.audioIndex, subtitleIndex: entry.subtitleIndex)
             guard let index = entries.firstIndex(where: { $0.id == key }), entries[index].state != .downloading else { return nil }
+            // The conversion of the try before, when the server still runs it.
+            endCopy(entries[index])
+            entries[index].playSession = info.playSessionId
+            entries[index].runtime = info.runtimeSecs
             let estimate = Int64(info.estimatedBytes ?? 0)
             if let refused = roomFor(estimate, besides: key) { return refused }
             if entries[index].state == .done { return nil }
@@ -455,6 +510,7 @@ final class Downloads {
     }
 
     func remove(key: String) {
+        if let entry = entries.first(where: { $0.id == key }), entry.state != .done { endCopy(entry) }
         tasks[key]?.cancel()
         tasks[key] = nil
         waitingForSession.removeAll { $0.key == key }
@@ -524,6 +580,7 @@ final class Downloads {
         entries[index].state = .failed
         entries[index].reason = reason
         entries[index].resumeData = resumeData
+        endCopy(entries[index])
         save()
     }
 
@@ -639,13 +696,28 @@ final class Downloads {
             }
         }
         entries[index].received = received
-        entries[index].total = total
-        if Date.now.timeIntervalSince(lastSave) > 5 { save() }
+        // A copy has no size (-1 from the system) until its end.
+        entries[index].total = max(0, total)
+        guard Date.now.timeIntervalSince(lastSave) > 5 else { return }
+        // A copy has only an estimate at its start: the room is looked at
+        // again while it grows.
+        if entries[index].isCopy {
+            if let disk = Self.freeBytes, disk < Self.reserve {
+                fail(key, "Not enough space on this device: \(Self.bytes(Self.reserve)) must stay free.")
+                return
+            }
+            let others = entries.filter { $0.id != key }.reduce(Int64(0)) { $0 + $1.expected }
+            if let limit = Self.limitBytes, others + received > limit {
+                fail(key, "Over the storage limit of \(Self.bytes(limit)).")
+                return
+            }
+        }
+        save()
     }
 
     fileprivate func waitsForNetwork(_ key: String) { noNetwork.insert(key) }
 
-    fileprivate func finished(_ key: String, ok: Bool, reason: String?, resumeData: Data?) {
+    fileprivate func finished(_ key: String, ok: Bool, reason: String?, resumeData: Data?, checked: Bool = false) {
         guard let index = entries.firstIndex(where: { $0.id == key }) else { return }
         // A background relaunch: `adopt` may mark the entry paused before
         // this hop arrives; the file is in place, so it is done.
@@ -653,6 +725,19 @@ final class Downloads {
         tasks[key] = nil
         forget(key)
         if ok {
+            // A copy the server cut short ends like a whole one: its length
+            // says which it is. The file is read off the main actor.
+            if !checked, entries[index].isCopy, let runtime = entries[index].runtime, runtime > 0 {
+                let path = Self.folder.appending(path: entries[index].file).path
+                Task.detached {
+                    let whole = copyIsWhole(path: path, runtimeSecs: runtime)
+                    await MainActor.run {
+                        let reason = whole ? nil : "The server stopped before the end. Try again makes the copy anew."
+                        Downloads.shared.finished(key, ok: whole, reason: reason, resumeData: nil, checked: true)
+                    }
+                }
+                return
+            }
             entries[index].state = .done
             entries[index].reason = nil
             entries[index].resumeData = nil
@@ -665,6 +750,7 @@ final class Downloads {
             entries[index].reason = reason
             entries[index].resumeData = resumeData
         }
+        endCopy(entries[index])
         save()
     }
 

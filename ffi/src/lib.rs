@@ -693,6 +693,47 @@ pub struct DownloadInfo {
     /// About how big the file is (its bitrate over its length), for the
     /// room on the device; none when the server does not say.
     pub estimated_bytes: Option<u64>,
+    /// Set for a smaller copy the server converts (`download_quality`):
+    /// the id of its conversion, to end it (`end_transcode`). Such a
+    /// download has no length and starts again when it stops.
+    #[uniffi(default = None)]
+    pub play_session_id: Option<String>,
+    /// How long the item plays, to check a copy at its end (`copy_is_whole`).
+    #[uniffi(default = None)]
+    pub runtime_secs: Option<f64>,
+}
+
+/// One size a download can have (core's `download_quality::Choice`).
+#[derive(uniffi::Record)]
+pub struct DownloadChoice {
+    /// Bits per second; none for the file as it is.
+    pub bitrate: Option<u64>,
+    pub label: String,
+    pub bytes: Option<u64>,
+}
+
+/// True when the transport stream at `path` plays the whole of an item of
+/// `runtime_secs`: a copy the server cut short ends like a whole one.
+/// Reads the two ends of the file; call it off the main thread.
+#[uniffi::export]
+pub fn copy_is_whole(path: String, runtime_secs: f64) -> bool {
+    match bloom_core::ts::duration_secs(std::path::Path::new(&path)) {
+        Ok(Some(secs)) => bloom_core::ts::is_whole(secs, runtime_secs),
+        _ => false,
+    }
+}
+
+/// The source of a download and what the sizes are counted from: its
+/// bitrate and the codec of its picture.
+fn download_source<'a>(item: &'a bloom_core::jellyfin::Item, wanted: Option<&str>) -> (Option<&'a bloom_core::jellyfin::MediaSource>, Option<u64>, Option<&'a str>) {
+    let source = bloom_core::versions::pick(&item.media_sources, &item.id, wanted);
+    let codec = source.and_then(|s| {
+        s.media_streams
+            .iter()
+            .find(|stream| stream.kind == bloom_core::jellyfin::StreamKind::Video)
+            .and_then(|stream| stream.codec.as_deref())
+    });
+    (source, source.and_then(|s| s.bitrate), codec)
 }
 
 /// The timeline of an item (as the Mac reads it, `timeline_info`): its
@@ -1120,15 +1161,43 @@ impl Server {
 
     /// What a download of an item needs. `media_source_id` is the version
     /// to download (`media_versions`); none is the item's own file.
-    #[uniffi::method(default(media_source_id = None))]
-    pub async fn download_info(&self, item_id: String, media_source_id: Option<String>) -> Result<DownloadInfo, BloomError> {
+    ///
+    /// `max_bitrate` asks for a smaller copy; a file under it already
+    /// comes as it is. The copy takes `audio_index` (the user's own track
+    /// without one) and has `subtitle_index` drawn into its picture.
+    #[uniffi::method(default(media_source_id = None, max_bitrate = None, audio_index = None, subtitle_index = None))]
+    pub async fn download_info(
+        &self,
+        item_id: String,
+        media_source_id: Option<String>,
+        max_bitrate: Option<u64>,
+        audio_index: Option<i64>,
+        subtitle_index: Option<i64>,
+    ) -> Result<DownloadInfo, BloomError> {
+        use bloom_core::download_quality as quality;
         let client = self.signed_in()?;
         run(move || {
             let item = client.item(&item_id)?;
             // The version's own item serves its file (a source id is the id
             // of the item of its file).
-            let source = bloom_core::versions::pick(&item.media_sources, &item.id, media_source_id.as_deref());
+            let (source, source_bitrate, codec) = download_source(&item, media_source_id.as_deref());
             let file_id = source.map_or(item.id.as_str(), |s| if s.id.is_empty() { item.id.as_str() } else { s.id.as_str() });
+            let runtime_secs = item.run_time_ticks.map(|ticks| ticks as f64 / 10_000_000.);
+            if let Some(bitrate) = max_bitrate.filter(|bitrate| quality::is_smaller(*bitrate, source_bitrate, codec)) {
+                let play_session_id = uuid_v4();
+                let tracks = quality::Tracks { audio: audio_index, subtitle: subtitle_index };
+                let query = quality::stream_query(file_id, &client.device_id, &play_session_id, bitrate, tracks);
+                return Ok(DownloadInfo {
+                    url: client.url(&format!("/Videos/{}/stream.ts", item.id), &query),
+                    authorization: client.auth_header(),
+                    item: media(&client, &item),
+                    file_extension: "ts".into(),
+                    segments: segments(&client, &item.id),
+                    estimated_bytes: item.runtime_secs().map(|secs| quality::estimate_bytes(bitrate, secs)),
+                    play_session_id: Some(play_session_id),
+                    runtime_secs,
+                });
+            }
             let file_extension = source
                 .and_then(|s| s.path.as_deref())
                 .and_then(|p| std::path::Path::new(p).extension())
@@ -1146,7 +1215,26 @@ impl Server {
                     .and_then(|s| s.bitrate)
                     .zip(item.runtime_secs())
                     .map(|(bitrate, secs)| (bitrate / 8).saturating_mul(secs.max(0).unsigned_abs())),
+                play_session_id: None,
+                runtime_secs,
             })
+        })
+        .await
+    }
+
+    /// The sizes a download of an item can have: the file as it is, then
+    /// the smaller copies under its bitrate.
+    #[uniffi::method(default(media_source_id = None))]
+    pub async fn download_choices(&self, item_id: String, media_source_id: Option<String>) -> Result<Vec<DownloadChoice>, BloomError> {
+        let client = self.signed_in()?;
+        run(move || {
+            let item = client.item(&item_id)?;
+            let (source, bitrate, codec) = download_source(&item, media_source_id.as_deref());
+            let size = source.and_then(|s| s.size);
+            Ok(bloom_core::download_quality::choices(bitrate, codec, item.runtime_secs(), size)
+                .into_iter()
+                .map(|choice| DownloadChoice { bitrate: choice.bitrate, label: choice.label, bytes: choice.bytes })
+                .collect())
         })
         .await
     }

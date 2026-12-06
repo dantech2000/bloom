@@ -496,6 +496,18 @@ struct DownloadSettings: View {
                 Text("Off: downloads wait for Wi-Fi.")
             }
             Section {
+                Picker("Size", selection: $local.downloadQuality) {
+                    Text("Original").tag(0)
+                    Text("1080p · 8 Mbps").tag(8_000_000)
+                    Text("720p · 4 Mbps").tag(4_000_000)
+                    Text("720p · 1.5 Mbps").tag(1_500_000)
+                    Text("480p · 720 kbps").tag(720_000)
+                }
+                .accessibilityIdentifier("settings.downloadSize")
+            } footer: {
+                Text("Under Original, the server makes a smaller copy of a bigger file: one audio track, stereo, no subtitle tracks. A copy cannot go on from where it stopped; it starts again. \"Download as\" in the More menu of a film chooses the size for that one.")
+            }
+            Section {
                 Picker("At the same time", selection: $local.downloadsAtOnce) {
                     Text("1").tag(1)
                     Text("2").tag(2)

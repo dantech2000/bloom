@@ -4,10 +4,22 @@ import SwiftUI
 /// Starts or resumes a download, with a toast when it does not start; the
 /// same on a card, the detail page and the downloads list.
 enum DownloadAction {
-    static func start(_ item: MediaItem, model: AppModel, version: String? = nil) {
+    /// "720p · 4 Mbps · about 1.8 GB": a size of a download with its bytes.
+    static func name(_ choice: DownloadChoice) -> String {
+        guard let bytes = choice.bytes, bytes > 0 else { return choice.label }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+        return "\(choice.label) · \(choice.bitrate == nil ? "" : "about ")\(size)"
+    }
+
+    /// `quality` is the size for this one download in bits per second (0:
+    /// the file as it is); without it the setting counts.
+    static func start(_ item: MediaItem, model: AppModel, version: String? = nil, quality: Int64? = nil,
+                      audio: Int64? = nil, subtitle: Int64? = nil) {
         Task {
             guard let server = model.server else { return }
-            if let failure = await Downloads.shared.download(item, server: server, version: version) {
+            if let failure = await Downloads.shared.download(item, server: server, version: version, quality: quality,
+                                                             audio: audio, subtitle: subtitle) {
+                NSLog("DOWNLOADS: %@ did not start: %@", item.id, failure)
                 model.say("The download did not start: \(failure)")
             } else {
                 model.say("Downloading \(item.name)")
@@ -190,7 +202,8 @@ struct DownloadRow: View {
                         .font(.caption).foregroundStyle(.secondary)
                 case .downloading:
                     ProgressView(value: entry.progress)
-                    Text("\(ByteCountFormatter.string(fromByteCount: entry.received, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: entry.total, countStyle: .file))")
+                    // A copy has no size before its end: "about" its estimate.
+                    Text("\(ByteCountFormatter.string(fromByteCount: entry.received, countStyle: .file)) of \(entry.total > 0 ? "" : "about ")\(ByteCountFormatter.string(fromByteCount: entry.total > 0 ? entry.total : entry.estimate ?? 0, countStyle: .file))")
                         .font(.caption).foregroundStyle(.secondary).monospacedDigit()
                 case .paused:
                     Text("Paused").font(.caption).foregroundStyle(.secondary)
@@ -216,7 +229,14 @@ struct DownloadButton: View {
     var disc = false
     /// The version chosen on the detail page; nil downloads the item's own file.
     var version: String? = nil
+    /// The tracks chosen on the detail page, for a smaller copy.
+    var audio: Int64? = nil
+    var subtitle: Int64? = nil
     private var downloads: Downloads { Downloads.shared }
+
+    private func start() {
+        DownloadAction.start(item, model: model, version: version, audio: audio, subtitle: subtitle)
+    }
 
     var body: some View {
         // The list's entry as it is now; on the detail page, the active server's.
@@ -224,7 +244,7 @@ struct DownloadButton: View {
         Group {
             switch entry?.state {
             case nil:
-                Button("Download", systemImage: "arrow.down") { DownloadAction.start(item, model: model, version: version) }
+                Button("Download", systemImage: "arrow.down") { start() }
             case .downloading:
                 Button { if let entry { downloads.pause(entry.id) } } label: {
                     ProgressView(value: entry?.progress ?? 0).progressViewStyle(.circular).frame(width: 22, height: 22)
