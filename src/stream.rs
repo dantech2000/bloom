@@ -585,6 +585,8 @@ impl Bloom {
     /// Starts an item for the app: with the tracks the detail page chose,
     /// when it chose some.
     pub fn stream_begin(&mut self, item: &Item, start_secs: f64) {
+        // An output that was away at the last play may be back.
+        self.audio_output_apply();
         let (audio, subtitle) = self.stream_take_choice(item);
         let media_source_id = self.stream.wanted_source.take().filter(|id| *id != item.id);
         let paused = std::mem::take(&mut self.stream.start_paused);

@@ -38,6 +38,7 @@ mod seasons;
 mod settings;
 mod signal;
 mod socket;
+mod audio_output;
 mod sleep_timer;
 mod still_watching;
 mod stream;

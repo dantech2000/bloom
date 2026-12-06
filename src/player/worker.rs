@@ -388,7 +388,10 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
     // ends in an error. Without them the app saw none of it (on macOS 27
     // the CoreAudio output failed for every file and mpv fell back to
     // AVFoundation in silence; found on 2026-10-20).
-    let code = unsafe { sys::mpv_request_log_messages(mpv.ctx.as_ptr(), c"warn".as_ptr()) };
+    // `BLOOM_MPV_LOG=v` gives more of them, for a search.
+    let level = std::env::var("BLOOM_MPV_LOG").ok().and_then(|level| std::ffi::CString::new(level).ok());
+    let level = level.as_deref().unwrap_or(c"warn");
+    let code = unsafe { sys::mpv_request_log_messages(mpv.ctx.as_ptr(), level.as_ptr()) };
     if code < 0 {
         log::debug!("mpv_request_log_messages failed ({code})");
     }

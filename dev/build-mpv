@@ -93,6 +93,9 @@ FFMPEG_CONFIGURE = [
     "--enable-gpl", "--enable-version3", "--disable-shared", "--enable-static", "--enable-pic",
     "--disable-programs", "--disable-doc", "--disable-debug",
     "--disable-encoders", "--disable-muxers", "--disable-devices",
+    # mpv wraps Dolby and DTS for a receiver with this muxer (--audio-spdif).
+    # Without it mpv picks its passthrough decoder and then plays nothing.
+    "--enable-muxer=spdif",
     "--disable-protocols", "--enable-protocol=file,http,https,tls,tcp,crypto,data",
     "--enable-videotoolbox", "--enable-libdav1d", "--enable-mbedtls", "--enable-libzvbi",
     "--enable-zlib", "--enable-bzlib", "--enable-iconv",

@@ -17,6 +17,15 @@ use serde::{Deserialize, Serialize};
 pub const APP_NAME: &str = crate::brand::NAME;
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// A sound output of this Mac: the id CoreAudio gives it, which stays
+/// the same when the device is plugged in again, and its name for the
+/// settings while it is away.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioDevice {
+    pub uid: String,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
     /// Stable per-installation id sent to Jellyfin as `DeviceId`.
@@ -63,6 +72,14 @@ pub struct Config {
     /// transcodes. Unset is no limit ("Auto").
     #[serde(default)]
     pub max_bitrate: Option<u64>,
+    /// The sound output of this Mac the player uses. Unset is the
+    /// output of the system.
+    #[serde(default)]
+    pub audio_device: Option<AudioDevice>,
+    /// Dolby and DTS go to the output as they are, for a receiver that
+    /// decodes them. Off unless set to true.
+    #[serde(default)]
+    pub audio_passthrough: Option<bool>,
     /// "Auto" measures the connection and lowers the quality when the
     /// file would not keep up. On unless set to false.
     #[serde(default)]
