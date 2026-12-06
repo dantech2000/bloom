@@ -254,8 +254,9 @@ final class Mpv {
     }
 
     /// Adds a subtitle file mpv reads from this device and selects it.
-    func addSubtitle(path: String, title: String) {
-        player.executeCommand("sub-add", arguments: [path, "select", title])
+    /// Adds a subtitle file as a track; `select` shows it at once.
+    func addSubtitle(path: String, title: String, select: Bool = true) {
+        player.executeCommand("sub-add", arguments: [path, select ? "select" : "auto", title])
     }
 
     func setPaused(_ paused: Bool) {
