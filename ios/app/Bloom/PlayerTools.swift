@@ -1,6 +1,7 @@
 import BloomCore
 import MPVUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A menu entry with a checkmark when chosen.
 struct Checked: View {
@@ -35,15 +36,17 @@ struct PlayerTools: View {
     let model: PlayerModel
     /// The word under each tool, for the first few plays (`ToolWords`).
     @State private var words = ToolWords.shown()
+    /// The Files sheet for a subtitle file.
+    @State private var chooseSubtitle = false
 
     var body: some View {
         HStack(spacing: words ? 4 : 8) {
             Menu {
-                TrackEntry(name: TrackName(name: "Off", detail: nil), on: !model.subtitleTracks.contains(where: \.selected)) {
+                TrackEntry(name: TrackName(name: "Off", detail: nil), on: !model.subtitleTracks.contains(where: model.isShown)) {
                     model.selectSubtitle(nil)
                 }
                 ForEach(model.subtitleTracks) { track in
-                    TrackEntry(name: model.name(of: track), on: track.selected) { model.selectSubtitle(track) }
+                    TrackEntry(name: model.name(of: track), on: model.isShown(track)) { model.selectSubtitle(track) }
                 }
                 if !model.serverSubtitles.isEmpty {
                     Section("From the server") {
@@ -55,15 +58,40 @@ struct PlayerTools: View {
                         }
                     }
                 }
+                Divider()
+                // A second subtitle at the top of the picture, of the
+                // tracks mpv has (a subtitle the server burns in is none).
+                if model.subtitleTracks.count > 1 || model.secondSubtitle != nil {
+                    Menu {
+                        Button { model.selectSecondSubtitle(nil) } label: { Checked(title: "Off", on: model.secondSubtitle == nil) }
+                        ForEach(model.subtitleTracks) { track in
+                            Button { model.selectSecondSubtitle(track) } label: {
+                                Checked(title: model.name(of: track).name, on: track.id == model.secondSubtitle)
+                            }
+                            .disabled(model.isShown(track))
+                        }
+                    } label: {
+                        Label("Second subtitle", systemImage: "captions.bubble.fill")
+                    }
+                    .accessibilityIdentifier("player.second-subtitle")
+                }
                 if app.prefs.canManageSubtitles {
-                    Divider()
                     Button("Search for subtitles…", systemImage: "magnifyingglass") { model.showSubtitleSearch = true }
                 }
+                Button("Add subtitle file…", systemImage: "doc.badge.plus") { model.holdControls(); chooseSubtitle = true }
+                    .accessibilityIdentifier("player.subtitle-file")
             } label: {
                 Label("Subtitles", systemImage: "captions.bubble").toolTarget()
             }
             .simultaneousGesture(TapGesture().onEnded { model.holdControls() })
             .accessibilityIdentifier("player.subtitles")
+            // Any file: a subtitle has no type of its own in the system;
+            // the model takes it by its extension.
+            .fileImporter(isPresented: $chooseSubtitle, allowedContentTypes: [.data]) { result in
+                model.releaseControls()
+                guard case .success(let url) = result else { return }
+                if !model.addLocalSubtitle(url) { app.say("Choose an SRT, ASS, SSA, VTT, SUP, IDX or MKS file.") }
+            }
 
             if model.audioTracks.count > 1 {
                 Menu {
@@ -185,6 +213,19 @@ struct PlayerTools: View {
                 }
             } label: {
                 Label("Subtitle timing · \(PlayerView.delay(model.subtitleDelay))", systemImage: "captions.bubble")
+            }
+            if let chapters = model.timeline?.chapters, chapters.count > 1 {
+                Menu {
+                    ForEach(Array(chapters.enumerated()), id: \.offset) { number, chapter in
+                        Button("\(chapter.name.isEmpty ? "Chapter \(number + 1)" : chapter.name) · \(Words.clock(chapter.startSecs))") {
+                            model.seek(to: chapter.startSecs)
+                            model.releaseControls()
+                        }
+                    }
+                } label: {
+                    Label("Chapters · \(chapters.count)", systemImage: "list.bullet")
+                }
+                .accessibilityIdentifier("player.chapters")
             }
             Button("Playback info", systemImage: "info.circle") { model.showInfo.toggle(); model.releaseControls() }
                 .accessibilityIdentifier("player.info")

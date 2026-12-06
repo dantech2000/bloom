@@ -925,9 +925,16 @@ impl Bloom {
             let status = &self.playback.status;
             let shown = self.shown_subtitle(&resolved);
             let handle = this.clone();
+            // A file of this Mac (`add_subtitle_file`) is a track of mpv's
+            // with no stream of the server.
+            let local: Vec<&crate::player::Track> = status
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Sub && t.external && resolved.subtitle_of(t.id, status).is_none())
+                .collect();
             items.push(
                 MenuItem::new("track.sub.none", "Off")
-                    .radio(shown.is_none())
+                    .radio(shown.is_none() && !local.iter().any(|t| t.selected))
                     .on_click(move |_, _, cx| {
                         handle
                             .update(cx, |t, _| t.stream_subtitle(-1))
@@ -951,6 +958,23 @@ impl Bloom {
                         .radio(shown == Some(index))
                         .on_click(move |_, _, cx| {
                             handle.update(cx, |t, _| t.stream_subtitle(index)).ok();
+                        }),
+                );
+            }
+            for track in local {
+                let (id, handle) = (track.id, this.clone());
+                items.push(
+                    MenuItem::new(SharedString::from(format!("track.sub.local.{id}")), track.name().name)
+                        .detail("This Mac")
+                        .radio(track.selected)
+                        .on_click(move |_, _, cx| {
+                            handle
+                                .update(cx, |t, _| {
+                                    t.stream.chose(Chosen::Subtitle);
+                                    t.player.subtitle_chosen(None);
+                                    t.player.set_subtitle(Some(id));
+                                })
+                                .ok();
                         }),
                 );
             }

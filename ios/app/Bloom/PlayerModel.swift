@@ -62,6 +62,10 @@ final class PlayerModel {
     /// time come together: only this one is shown when it comes (the
     /// Mac's `Fetching::chosen`, specs/image-subtitles-12.4.md).
     private var wantedSubtitle: Int64?
+    /// The second subtitle, by mpv's id: shown at the top of the picture
+    /// with the subtitle itself (mpv's `secondary-sid`). mpv calls both
+    /// tracks selected, so the menus tell them apart by this.
+    var secondSubtitle: Int?
     /// Files added without being shown: a restart of the file adds them
     /// back the same way.
     private var quietSubtitles: Set<String> = []
@@ -260,6 +264,9 @@ final class PlayerModel {
         // The choice and the fetches are of one load.
         wantedSubtitle = nil
         fetchingSubtitles = []
+        // The track ids of the next file are its own.
+        secondSubtitle = nil
+        mpv.set(property: "secondary-sid", "no")
         if keep == nil { quietSubtitles = [] }
         favorite = info.item.favorite
         // A delay belongs to one file (the Mac keeps it per item).
@@ -1117,8 +1124,54 @@ final class PlayerModel {
         releaseControls()
         // A server file still on its way is not the choice any more.
         wantedSubtitle = nil
+        // A track cannot show twice.
+        if let track, track.id == secondSubtitle { selectSecondSubtitle(nil) }
         mpv?.set(property: "sid", track.map { "\($0.id)" } ?? "no")
         report(.progress)
+    }
+
+    /// The subtitle on the picture: mpv's selected track that is not the
+    /// second subtitle.
+    func isShown(_ track: Mpv.Track) -> Bool {
+        track.selected && track.id != secondSubtitle
+    }
+
+    /// Shows a second subtitle with the first one, or none.
+    func selectSecondSubtitle(_ track: Mpv.Track?) {
+        releaseControls()
+        secondSubtitle = track?.id
+        mpv?.set(property: "secondary-sid", track.map { "\($0.id)" } ?? "no")
+    }
+
+    /// The extensions of the subtitle files mpv reads from a file.
+    static let localSubtitles = ["srt", "ass", "ssa", "vtt", "sup", "idx", "mks", "smi"]
+
+    /// Shows a subtitle file the user chose in Files. mpv reads a copy in
+    /// the temporary folder: the file itself is open to the app only for
+    /// this call. False for a file that is no subtitle or cannot be read.
+    func addLocalSubtitle(_ url: URL) -> Bool {
+        guard info != nil, Self.localSubtitles.contains(url.pathExtension.lowercased()) else { return false }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "local-subtitles")
+        let file = folder.appending(path: url.lastPathComponent)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try? FileManager.default.removeItem(at: file)
+            try FileManager.default.copyItem(at: url, to: file)
+        } catch {
+            return false
+        }
+        wantedSubtitle = nil
+        quietSubtitles.remove(file.path)
+        let title = url.lastPathComponent
+        if state.duration > 0, !state.buffering {
+            mpv?.addSubtitle(path: file.path, title: title)
+            addedSubtitles.append((file.path, title))
+        } else {
+            subtitlesToRestore.append((file.path, title))
+        }
+        return true
     }
 
     /// A track another device chose, by the server's index: a reload at

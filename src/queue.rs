@@ -170,6 +170,8 @@ impl Bloom {
                         this.player.set_subtitle(choice);
                     }
                     this.queue.timeline = timeline;
+                    // The gear menu lists the chapters.
+                    this.rebuild_track_menus(cx);
                     this.preload_previews(cx);
                     cx.notify();
                 }

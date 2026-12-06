@@ -95,6 +95,13 @@ run_tests() { # [only]
   if [ -z "${DEVICE:-}" ]; then
     xcrun simctl boot "$id" 2>/dev/null || true
     xcrun simctl uninstall "$id" dev.bloom.ios.next 2>/dev/null || true
+    # A subtitle file in the simulator's Files ("On My iPhone"), for the
+    # test that adds one in the player (Shots/testSubtitleFile).
+    files=$(xcrun simctl get_app_container "$id" com.apple.DocumentsApp groups 2>/dev/null | sed -n 's/^group.com.apple.FileProvider.LocalStorage[[:space:]]*//p')
+    if [ -n "$files" ]; then
+      mkdir -p "$files/File Provider Storage"
+      printf '1\n00:00:00,000 --> 00:02:59,000\nA subtitle from this phone.\n' > "$files/File Provider Storage/bloom-test.srt"
+    fi
   fi
   # The whole run leaves out the performance tests (slow, and noisy beside
   # other work); `perf` runs them.

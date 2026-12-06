@@ -121,9 +121,20 @@ pub struct Track {
     /// Audio channels, as the file names them.
     #[serde(default)]
     pub demux_channel_count: Option<i64>,
+    /// mpv's place of a selected track among those of its type: 0 for
+    /// the subtitle, 1 for the second subtitle (`secondary-sid`).
+    #[serde(default)]
+    pub main_selection: Option<i64>,
 }
 
 impl Track {
+    /// The second subtitle, shown with the first one. mpv calls both
+    /// "selected"; `selected` here is the first one alone (the worker
+    /// clears it for this track when it reads the list).
+    pub fn second(&self) -> bool {
+        self.kind == TrackKind::Sub && self.main_selection == Some(1)
+    }
+
     /// The name of the track in the words of the detail page ("English",
     /// "English (Forced)", "English · 5.1") with its format as the quiet
     /// detail (`bloom_core::track_names`).
