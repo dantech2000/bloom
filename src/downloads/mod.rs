@@ -260,7 +260,7 @@ impl Bloom {
             self.toast("Downloads", "The server cannot be reached.", cx);
             return;
         }
-        if !item.is_playable() {
+        if !item.has_file() {
             return;
         }
         let engine = engine();
@@ -306,7 +306,7 @@ impl Bloom {
             return;
         }
         // One step for the season: the index is written once.
-        match engine.add_many(episodes.iter().filter(|e| e.is_playable())) {
+        match engine.add_many(episodes.iter().filter(|e| e.has_file())) {
             Ok(0) => {}
             Ok(added) => self.note_queued(added, None, cx),
             Err(err) => log::warn!("download refused: {err:#}"),

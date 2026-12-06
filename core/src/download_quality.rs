@@ -31,9 +31,16 @@ pub fn is_smaller(bitrate: u64, source_bitrate: Option<u64>, video_codec: Option
     bitrate > 0 && bitrate::ladder(source_bitrate, video_codec).iter().any(|rung| rung.bitrate >= bitrate)
 }
 
-/// About the bytes of a copy at `bitrate` that plays `secs` seconds.
+/// The bytes of `bitrate` over `secs` seconds.
 pub fn estimate_bytes(bitrate: u64, secs: i64) -> u64 {
     (bitrate / 8).saturating_mul(secs.max(0).unsigned_abs())
+}
+
+/// About the bytes of a copy at `bitrate` that plays `secs` seconds. The
+/// packets of a transport stream add a tenth (measured on 12.4: 2.03 MB
+/// for 20 s at 720 kbps, 4.12 MB at 1.5 Mbps).
+pub fn copy_bytes(bitrate: u64, secs: i64) -> u64 {
+    estimate_bytes(bitrate, secs) / 10 * 11
 }
 
 /// What a download of a file can be: the file as it is, then the sizes
@@ -51,7 +58,7 @@ pub fn choices(source_bitrate: Option<u64>, video_codec: Option<&str>, secs: Opt
         .map(|rung| Choice {
             bitrate: Some(rung.bitrate),
             label: format!("{} · {}", rung.height, rung.label),
-            bytes: secs.map(|secs| estimate_bytes(rung.bitrate, secs)),
+            bytes: secs.map(|secs| copy_bytes(rung.bitrate, secs)),
         });
     std::iter::once(original).chain(smaller).collect()
 }
@@ -109,6 +116,10 @@ pub fn stream_query(
         ("videoBitRate", bitrate.saturating_sub(audio).to_string()),
         ("audioBitRate", audio.to_string()),
         ("maxAudioChannels", "2".to_string()),
+        // The server follows the height only with a width next to it
+        // (measured on 12.4: maxHeight=480 alone gave 960x540, the size
+        // its own table pairs with the bitrate).
+        ("maxWidth", (max_height(bitrate) * 16).div_ceil(9).to_string()),
         ("maxHeight", max_height(bitrate).to_string()),
     ];
     if let Some(index) = tracks.audio.filter(|index| *index >= 0) {
@@ -149,8 +160,9 @@ mod tests {
     fn a_size_has_its_bytes() {
         let list = choices(Some(20_000_000), Some("h264"), Some(3600), Some(9_000_000_000));
         assert_eq!(list[0], Choice { bitrate: None, label: "Original".into(), bytes: Some(9_000_000_000) });
-        assert_eq!(list[1].bytes, Some(3_600_000_000));
-        assert_eq!(list[4].bytes, Some(324_000_000));
+        // A copy: its bitrate over its length, and a tenth for the packets.
+        assert_eq!(list[1].bytes, Some(3_960_000_000));
+        assert_eq!(list[4].bytes, Some(356_400_000));
         // With no size from the server, the original's is its bitrate over its length.
         assert_eq!(choices(Some(8_000_000), None, Some(100), None)[0].bytes, Some(100_000_000));
         assert_eq!(choices(None, None, None, None)[1].bytes, None);
@@ -176,10 +188,11 @@ mod tests {
         assert_eq!(value("context"), Some("Static"));
         assert_eq!(value("static"), Some("false"));
         assert_eq!((value("audioStreamIndex"), value("subtitleMethod")), (None, None));
-        let heights = [(8_000_000, "1080"), (1_500_000, "720"), (720_000, "480"), (100_000_000, "2160")];
-        for (bitrate, lines) in heights {
+        let sizes = [(8_000_000, "1920", "1080"), (1_500_000, "1280", "720"), (720_000, "854", "480"), (100_000_000, "3840", "2160")];
+        for (bitrate, width, lines) in sizes {
             let query = stream_query("s", "d", "p", bitrate, Tracks::default());
-            assert_eq!(query.iter().find(|(name, _)| *name == "maxHeight").unwrap().1, lines, "{bitrate}");
+            let value = |key: &str| query.iter().find(|(name, _)| *name == key).unwrap().1.clone();
+            assert_eq!((value("maxWidth"), value("maxHeight")), (width.to_string(), lines.to_string()), "{bitrate}");
         }
         // The tracks of the page: the sound by its index, the subtitle drawn in.
         let query = stream_query("s", "d", "p", 720_000, Tracks { audio: Some(2), subtitle: Some(3) });

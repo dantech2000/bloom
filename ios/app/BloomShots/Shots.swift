@@ -33,6 +33,9 @@ final class Shots: XCTestCase {
         let app = XCUIApplication()
         app.launchEnvironment = MockServer.environment(controlsStay: controlsStay)
         app.launchEnvironment.merge(extra) { $1 }
+        // The mock converts nothing: a size a container test left in
+        // the settings must not reach its downloads.
+        app.launchArguments += ["-downloadQuality", "0"]
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["hero"].waitForExistence(timeout: 30), "Home did not load")
         sleep(3) // the pictures
@@ -927,6 +930,187 @@ final class Shots: XCTestCase {
         XCTAssertTrue(close.waitForNonExistence(timeout: 10), "The player did not close")
         sleep(2) // the screen turns back
         XCTAssertTrue(removeCopy(), "The copy was not removed")
+    }
+
+    /// A smaller copy that stops on its way (needs the container): the size
+    /// from Settings › Downloads, a pause, a new start that ends with a
+    /// whole copy, and a removal half way. The lines "SHOTS-STOPS: <step>
+    /// <time>" give the moments, for a look at the server's conversions
+    /// from outside (`docker top`).
+    func testSmallerDownloadStops() throws {
+        guard let server = ProcessInfo.processInfo.environment["SHOT_SYNCPLAY"], !server.isEmpty else {
+            throw XCTSkip("needs SHOT_SYNCPLAY=<dev/jellyfin-local address>")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = [
+            "BLOOM_SERVER": server, "BLOOM_USER": "bloom-test", "BLOOM_PASSWORD": "bloom-test",
+            "BLOOM_MUTED": "1", "BLOOM_NO_REPORT": "1", "BLOOM_CHROMECAST_MOCK": "1", "BLOOM_CONTROLS_STAY": "1",
+        ]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["hero"].waitForExistence(timeout: 60), "Home did not load")
+        func mark(_ step: String) { print("SHOTS-STOPS: \(step) \(Date().timeIntervalSince1970)") }
+        // The row of the Downloads list (the film's page has the same title).
+        func row() -> XCUIElement? {
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Slow Burn'")).allElementsBoundByIndex.first(where: \.isHittable)
+        }
+        func removeCopy() -> Bool {
+            app.buttons["Downloads"].firstMatch.tap()
+            sleep(1)
+            for _ in 0..<3 {
+                guard let row = row() else { return true }
+                row.swipeLeft()
+                let remove = app.buttons["Remove"].firstMatch
+                if remove.waitForExistence(timeout: 3) { remove.tap() }
+                sleep(1)
+            }
+            return row() == nil
+        }
+        // Settings › Downloads › Size.
+        func setSize(_ name: String) {
+            // From the Downloads tab: Home can show a page with no account button.
+            app.buttons["Downloads"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["account"].firstMatch.waitForExistence(timeout: 5), "No account button")
+            app.buttons["account"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Settings"].firstMatch.waitForExistence(timeout: 5), "No account sheet")
+            app.buttons["Settings"].firstMatch.tap()
+            let downloads = app.collectionViews.buttons["Downloads"].firstMatch
+            XCTAssertTrue(downloads.waitForExistence(timeout: 5), "No Downloads in Settings")
+            downloads.tap()
+            let size = app.descendants(matching: .any)["settings.downloadSize"].firstMatch
+            XCTAssertTrue(size.waitForExistence(timeout: 5), "No Size in Settings › Downloads")
+            size.tap()
+            let choice = app.buttons[name].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 5), "No size \(name)")
+            choice.tap()
+            sleep(1)
+            XCTAssertTrue(size.label.contains(name) || (size.value as? String ?? "").contains(name), "Size reads \(size.label) \(String(describing: size.value))")
+            app.navigationBars.buttons.firstMatch.tap()
+            app.buttons["Done"].firstMatch.tap()
+            sleep(1)
+        }
+        // The Download button of the open page, in the state with this label.
+        let film = "671724cc63089ee5e422f5ea1080760a" // Slow Burn, 10 minutes
+        func button(_ label: String, timeout: TimeInterval = 15) -> XCUIElement? {
+            let match = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "download.\(film)", label))
+            guard match.firstMatch.waitForExistence(timeout: timeout) else { return nil }
+            return match.allElementsBoundByIndex.first(where: \.isHittable) ?? match.firstMatch
+        }
+        func openFilm() {
+            app.buttons["Home"].firstMatch.tap()
+            XCUIDevice.shared.system.open(URL(string: "bloom://item/\(film)")!)
+            XCTAssertTrue(app.buttons["detail.more"].waitForExistence(timeout: 20), "The film's page did not open")
+            sleep(3)
+        }
+        XCTAssertTrue(removeCopy(), "An old copy stays")
+        setSize("480p · 720 kbps")
+        shot("44a-size-in-settings")
+        openFilm()
+        // A tap on Download takes the size of the settings.
+        guard let start = button("Download") else { return XCTFail("No Download button") }
+        start.tap()
+        guard let pause = button("Pause the download") else { return XCTFail("The download did not start") }
+        mark("started")
+        sleep(5)
+        shot("44b-copy-on-its-way")
+        pause.tap()
+        guard let resume = button("Resume the download") else { return XCTFail("The download did not pause") }
+        mark("paused")
+        sleep(8)
+        resume.tap()
+        XCTAssertNotNil(button("Pause the download"), "The download did not start again")
+        mark("resumed")
+        let done = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Downloaded'")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 240), "The copy did not finish after the new start")
+        mark("done")
+        app.buttons["Downloads"].firstMatch.tap()
+        sleep(1)
+        shot("44c-copy-after-a-new-start")
+        // The file is 195 MB; the copy at 720 kbps is about 60.
+        let sizes = app.staticTexts.allElementsBoundByIndex.map(\.label).filter { $0.hasSuffix(" MB") }
+        print("SHOTS-STOPS: sizes \(sizes)")
+        XCTAssertTrue(sizes.contains { text in
+            let number = text.split(separator: " ").dropLast().last.flatMap { Double($0.replacingOccurrences(of: ",", with: ".")) } ?? 999
+            return (40...90).contains(number)
+        }, "The copy is not the small one: \(sizes)")
+        // The copy plays with the film's own length.
+        row()?.tap()
+        XCTAssertTrue(app.buttons["player.close"].waitForExistence(timeout: 20), "The copy did not play")
+        sleep(4)
+        app.buttons["player.pause"].tap()
+        sleep(1)
+        shot("44d-copy-plays")
+        let times = app.staticTexts.allElementsBoundByIndex.map(\.label).filter { $0.contains(":") }
+        print("SHOTS-STOPS: times \(times)")
+        XCTAssertTrue(times.contains { $0.hasPrefix("-9:") }, "The player does not know the copy's length: \(times)")
+        let close = app.buttons["player.close"]
+        close.tap()
+        if !close.waitForNonExistence(timeout: 5) { close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "The player did not close")
+        sleep(2)
+        XCTAssertTrue(removeCopy(), "The copy was not removed")
+        // A removal half way.
+        openFilm()
+        guard let again = button("Download") else { return XCTFail("No Download button after the removal") }
+        again.tap()
+        XCTAssertNotNil(button("Pause the download"), "The second download did not start")
+        mark("started-2")
+        sleep(5)
+        XCTAssertTrue(removeCopy(), "The copy on its way was not removed")
+        mark("removed")
+        sleep(8)
+        mark("end")
+        setSize("Original")
+    }
+
+    /// Against the container, after `dev/jellyfin-local missing` and with
+    /// "Show missing episodes" on: the season lists the two episodes the
+    /// server has no file for, and their page offers no play and no
+    /// download. With SHOT_NO_CONVERT=1 (the user's policy forbids a
+    /// conversion of the picture) a film offers no sizes.
+    func testServerEdges() throws {
+        guard let server = ProcessInfo.processInfo.environment["SHOT_SYNCPLAY"], !server.isEmpty else {
+            throw XCTSkip("needs SHOT_SYNCPLAY=<dev/jellyfin-local address>")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = [
+            "BLOOM_SERVER": server, "BLOOM_USER": "bloom-test", "BLOOM_PASSWORD": "bloom-test",
+            "BLOOM_MUTED": "1", "BLOOM_NO_REPORT": "1", "BLOOM_CHROMECAST_MOCK": "1", "BLOOM_CONTROLS_STAY": "1",
+        ]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["hero"].waitForExistence(timeout: 60), "Home did not load")
+        func text(_ part: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+        }
+        // Sintel: sizes in the More menu, or none without the permission.
+        XCUIDevice.shared.system.open(URL(string: "bloom://item/4d9bae7ba369f70422265cc2c7634e95")!)
+        let more = app.buttons["detail.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 20), "No More menu")
+        sleep(3)
+        (app.buttons.matching(identifier: "detail.more").allElementsBoundByIndex.first(where: \.isHittable) ?? more).tap()
+        sleep(1)
+        let forbidden = ProcessInfo.processInfo.environment["SHOT_NO_CONVERT"] == "1"
+        XCTAssertEqual(app.buttons["Download as"].exists, !forbidden, "Sizes offered: \(!forbidden) expected")
+        shot(forbidden ? "45a-no-sizes" : "45a-sizes")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        sleep(1)
+        guard !forbidden else { return }
+        // Season 1 of The Long Run.
+        app.buttons["Home"].firstMatch.tap()
+        XCUIDevice.shared.system.open(URL(string: "bloom://item/450756271820f3d6f7a05859509ef772")!)
+        XCTAssertTrue(text("Long Run S01E03").waitForExistence(timeout: 20), "The season did not open")
+        for _ in 0..<4 where !text("The Next Mile").exists { app.swipeUp() }
+        XCTAssertTrue(text("The Lost Reel").exists && text("The Next Mile").exists, "The episodes with no file are not listed")
+        XCTAssertTrue(text("Missing").exists, "No Missing")
+        XCTAssertTrue(text("Airs 15 Jun").exists, "No day of the episode to come")
+        shot("45b-missing-on-a-server")
+        // The page of the missing episode.
+        app.buttons["Home"].firstMatch.tap()
+        XCUIDevice.shared.system.open(URL(string: "bloom://item/06dd2acb88b85096b41bdd3815a9af04")!)
+        XCTAssertTrue(text("The Lost Reel").waitForExistence(timeout: 20), "The episode's page did not open")
+        sleep(3)
+        shot("45c-missing-page")
+        XCTAssertFalse(app.buttons["download.06dd2acb88b85096b41bdd3815a9af04"].exists, "A download of an episode with no file")
+        XCTAssertFalse(app.buttons.matching(identifier: "detail.play").allElementsBoundByIndex.contains(where: \.isHittable), "A play of an episode with no file")
     }
 
     /// Links to the app (`bloom://`): the page of an item, a search, Home,

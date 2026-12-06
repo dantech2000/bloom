@@ -6,6 +6,14 @@
 #                              "<url> <server id> <user id> <user name> <token>"
 #   dev/jellyfin-local down    stop the container; its data stays
 #   dev/jellyfin-local reset   remove the container and its data
+#   dev/jellyfin-local missing
+#                              give "The Long Run" two episodes with no
+#                              file: S01E04 of last year ("Missing") and
+#                              S01E05 of next year ("Airs ..."). The server
+#                              makes such rows from the data of TheTVDB,
+#                              which the test show does not have, so this
+#                              writes them to its database. It stops the
+#                              server for the write and starts it again.
 #   dev/jellyfin-local forget-subtitles
 #                              remove the subtitle files the server has
 #                              extracted, so the next request for one is
@@ -82,6 +90,9 @@ media() {
   for episode in 01 02 03; do
     clip "$data/media/shows/Long Run (2026)/Season 01/Long Run S01E$episode.mkv" 150
   done
+  # A film whose conversion takes the server some 20 seconds: time for a
+  # test to pause or remove a download of a smaller copy on its way.
+  clip "$data/media/movies/Slow Burn (2026)/Slow Burn (2026).mkv" 600
   python3 -I "$dir/dev/make-sub-clip" "$data/media/movies/Subtitle Clip (2026)" </dev/null ||
     die "dev/make-sub-clip could not make the subtitle clip"
   python3 -I "$dir/dev/make-sub-clip" --pair "$data/media/movies/Pair Clip (2026)" </dev/null ||
@@ -159,6 +170,36 @@ case ${1:-} in
     rm -rf "$data"
     say "removed the container and $data"
     ;;
+  missing)
+    engine
+    [ -f "$data/config/data/jellyfin.db" ] || die "no database yet; run 'dev/jellyfin-local up' first"
+    docker stop "$container" >/dev/null 2>&1
+    python3 -I - "$data/config/data/jellyfin.db" <<'PY' || die "the rows were not written"
+import datetime, sqlite3, sys, uuid
+db = sqlite3.connect(sys.argv[1])
+db.row_factory = sqlite3.Row
+last = db.execute("select * from BaseItems where Name = 'Long Run S01E03'").fetchone()
+if last is None:
+    sys.exit("the show is not in the library yet")
+year = datetime.date.today().year
+for number, name, aired in ((4, "The Lost Reel", year - 1), (5, "The Next Mile", year + 1)):
+    row = dict(last)
+    ident = str(uuid.uuid5(uuid.NAMESPACE_URL, f"bloom-missing-{number}")).upper()
+    row.update(
+        Id=ident, Name=name, CleanName=name.lower(), IndexNumber=number, Path=None, IsVirtualItem=1,
+        PremiereDate=f"{aired}-06-15 00:00:00", ProductionYear=aired, Size=None, Height=None, Width=None,
+        RunTimeTicks=None, TotalBitrate=None, PresentationUniqueKey=ident.replace("-", "").lower(),
+        SortName=f"001 - {number:04} - {name}", Overview="An episode the server has no file for.")
+    db.execute("delete from BaseItems where Id = ?", (ident,))
+    marks = ", ".join("?" * len(row))
+    db.execute(f"insert into BaseItems ({', '.join(row)}) values ({marks})", list(row.values()))
+    for parent in db.execute("select ParentItemId from AncestorIds where ItemId = ?", (last["Id"],)).fetchall():
+        db.execute("insert or ignore into AncestorIds (ItemId, ParentItemId) values (?, ?)", (ident, parent[0]))
+db.commit()
+PY
+    say "wrote S01E04 and S01E05 of The Long Run, with no file"
+    up
+    ;;
   forget-subtitles)
     engine
     [ -n "$(docker ps -q -f "name=^$container\$")" ] || die "$container does not run"
@@ -166,7 +207,7 @@ case ${1:-} in
     say "the server's subtitle files are gone"
     ;;
   *)
-    echo "usage: dev/jellyfin-local up | down | reset | forget-subtitles" >&2
+    echo "usage: dev/jellyfin-local up | down | reset | missing | forget-subtitles" >&2
     exit 1
     ;;
 esac

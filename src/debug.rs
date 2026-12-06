@@ -485,6 +485,12 @@ impl Bloom {
                     times.resolved_ms, times.opened_ms, times.shown_ms, self.playback.ahead
                 );
             }
+            // `audio-output menu`: the list of the select in Settings › Audio,
+            // open as a click on it opens it.
+            "audio-output" if rest == "menu" => {
+                let choices = self.audio_output_choices();
+                self.open_choices(choices, gpui_kit::point(gpui_kit::px(700.), gpui_kit::px(300.)), window, cx);
+            }
             "audio-output" => return self.audio_output_debug(rest, cx),
             // `key <keystroke>` ("," "." "enter" "shift-n"): the key goes
             // through the window's own dispatch to the focused element, as a
@@ -683,6 +689,13 @@ impl Bloom {
                     return "error: the menu has no entries".into();
                 }
                 match submenu {
+                    // "more pick Copy link": a click on that entry.
+                    Some(label) if label.starts_with("pick ") => {
+                        let label = label.trim_start_matches("pick ");
+                        if !menu.update(cx, |menu, cx| menu.pick(label, window, cx)) {
+                            return format!("error: the menu has no entry {label:?}");
+                        }
+                    }
                     Some(label) => menu.update(cx, |menu, cx| menu.open_submenu(label, window, cx)),
                     None => menu.update(cx, |menu, cx| menu.open(window, cx)),
                 }
