@@ -332,6 +332,113 @@ final class Shots: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5), "The subtitle menu did not open")
         shot("38-player-tracks")
         XCTAssertFalse(app.staticTexts["From the server"].exists, "The chosen subtitle file was not loaded")
+        XCTAssertTrue(app.buttons["player.subtitle-file"].exists, "No entry for a subtitle file of the phone")
+        // A second subtitle needs two tracks; the clip of the mock has them
+        // when its file has subtitles of its own.
+        let second = app.buttons["player.second-subtitle"]
+        if second.exists {
+            second.tap()
+            XCTAssertTrue(app.buttons["Off"].firstMatch.waitForExistence(timeout: 5), "The second subtitle menu did not open")
+            shot("38b-second-subtitle")
+        } else {
+            NSLog("SHOTS: one subtitle track; no second subtitle entry")
+        }
+    }
+
+    /// A second subtitle with the first one, and the chapter list: the
+    /// mock gives the film a Spanish subtitle file and three chapters.
+    func testSubtitleExtras() {
+        XCTAssertEqual(MockServer.request("POST", "/mock/subtitle-extras").status, 204, "The mock has no subtitle extras")
+        let app = launch()
+        firstCard(app).tap()
+        let subtitles = app.buttons["detail.subtitles"]
+        XCTAssertTrue(subtitles.waitForExistence(timeout: 15), "No subtitle choice on the detail page")
+        sleep(2)
+        subtitles.tap()
+        app.buttons["English · SRT"].firstMatch.tap()
+        tapPlay(app)
+        let pause = app.buttons["player.pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 15))
+        sleep(4)
+        // The chapter list, while the film plays: "The end" starts at two
+        // minutes. Paused, a row of the settings menu does not always open
+        // its submenu under XCUITest (testPlayerExtras fails on that), and
+        // the menu is opened again, up to three times.
+        let end = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'The end'")).firstMatch
+        for attempt in 1...3 where !end.exists {
+            app.buttons["player.settings"].tap()
+            sleep(1)
+            // By its words: a submenu's row does not carry the identifier.
+            let chapters = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Chapters'")).firstMatch
+            XCTAssertTrue(chapters.waitForExistence(timeout: 5), "No chapter list for a film with three chapters")
+            chapters.tap()
+            if !end.waitForExistence(timeout: 3) {
+                print("SHOTS: the chapters did not open at tap \(attempt)")
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
+                sleep(1)
+                if chapters.exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap(); sleep(1) }
+            }
+        }
+        shot("38d-chapters")
+        XCTAssertTrue(end.exists, "The chapter is not in the list")
+        end.tap()
+        let position = app.sliders["player.position"]
+        XCTAssertTrue(becomes(position, "value BEGINSWITH '2:0'", timeout: 10), "The chapter did not seek: \(position.value ?? "nil")")
+        shot("38e-after-chapter")
+        pause.tap()
+        // The Spanish file waits at the server: chosen, it is the subtitle.
+        let menu = app.buttons["player.subtitles"]
+        menu.tap()
+        let spanish = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Spanish'")).firstMatch
+        XCTAssertTrue(spanish.waitForExistence(timeout: 5), "No Spanish subtitle from the server")
+        spanish.tap()
+        sleep(3)
+        // English as the second subtitle, over the Spanish one.
+        menu.tap()
+        let second = app.buttons["player.second-subtitle"]
+        XCTAssertTrue(second.waitForExistence(timeout: 5), "No second subtitle entry with two tracks")
+        second.tap()
+        sleep(1)
+        shot("38b-second-subtitle-menu")
+        let english = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'English'")).allElementsBoundByIndex.last
+        XCTAssertNotNil(english, "No English track in the second subtitle menu")
+        english?.tap()
+        sleep(2)
+        shot("38c-two-subtitles")
+    }
+
+    /// A subtitle file of the phone, chosen in Files: dev/ios-next puts
+    /// `bloom-test.srt` into the simulator's "On My iPhone".
+    func testSubtitleFile() throws {
+        let app = launch()
+        playFirstCard(app)
+        let menu = app.buttons["player.subtitles"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 15), "The player did not open")
+        sleep(4)
+        menu.tap()
+        let add = app.buttons["player.subtitle-file"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5), "No entry for a subtitle file of the phone")
+        add.tap()
+        // The sheet of Files opens where it was last; the file is in
+        // "On My iPhone".
+        let file = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'bloom-test'")).firstMatch
+        if !file.waitForExistence(timeout: 8) {
+            let browse = app.buttons["Browse"].firstMatch
+            if browse.exists { browse.tap(); sleep(1) }
+            let place = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'On My iPhone'")).firstMatch
+            if place.waitForExistence(timeout: 5) { place.tap() }
+        }
+        shot("38f-files")
+        guard file.waitForExistence(timeout: 8) else {
+            throw XCTSkip("Files does not show bloom-test.srt on this simulator")
+        }
+        file.tap()
+        sleep(3)
+        shot("38g-subtitle-file")
+        menu.tap()
+        let track = app.buttons.matching(NSPredicate(format: "label CONTAINS 'bloom-test'")).firstMatch
+        XCTAssertTrue(track.waitForExistence(timeout: 5), "The file is no track of the player")
+        shot("38h-subtitle-file-menu")
     }
 
     /// The small player over the pages: the full player goes small, the
