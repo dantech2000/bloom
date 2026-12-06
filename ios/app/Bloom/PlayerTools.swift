@@ -227,6 +227,20 @@ struct PlayerTools: View {
                 }
                 .accessibilityIdentifier("player.chapters")
             }
+            Menu {
+                Button { model.setSleep(.off); model.releaseControls() } label: { Checked(title: "Off", on: model.sleepChoice == .off) }
+                ForEach(PlayerModel.sleepMinutes, id: \.self) { minutes in
+                    Button { model.setSleep(.minutes(minutes)); model.releaseControls() } label: {
+                        Checked(title: "\(minutes) minutes", on: model.sleepChoice == .minutes(minutes))
+                    }
+                }
+                Button { model.setSleep(.endOfItem); model.releaseControls() } label: {
+                    Checked(title: "End of this item", on: model.sleepChoice == .endOfItem)
+                }
+            } label: {
+                Label("Sleep timer · \(model.sleepName)", systemImage: "moon.zzz")
+            }
+            .accessibilityIdentifier("player.sleep")
             Button("Playback info", systemImage: "info.circle") { model.showInfo.toggle(); model.releaseControls() }
                 .accessibilityIdentifier("player.info")
         } label: {

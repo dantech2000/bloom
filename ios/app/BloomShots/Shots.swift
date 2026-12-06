@@ -407,6 +407,79 @@ final class Shots: XCTestCase {
         shot("38c-two-subtitles")
     }
 
+    /// Chooses an entry of the sleep timer in the settings menu. While the
+    /// film plays: paused, a row of the settings menu does not always open
+    /// its submenu under XCUITest, so the menu is opened up to three times.
+    private func chooseSleep(_ app: XCUIApplication, _ label: String) {
+        let choice = app.buttons[label].firstMatch
+        for _ in 1...3 where !choice.exists {
+            app.buttons["player.settings"].tap()
+            sleep(1)
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sleep timer'")).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), "No sleep timer in the settings menu")
+            row.tap()
+            if !choice.waitForExistence(timeout: 3) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.3)).tap()
+                sleep(1)
+            }
+        }
+        shot("39-sleep-timer")
+        XCTAssertTrue(choice.exists, "The sleep timer's choices did not open")
+        choice.tap()
+    }
+
+    /// "End of this item": the episode ends and the player closes; the
+    /// next episode does not start (testUpNext shows that it does without
+    /// the timer).
+    func testSleepAtEnd() {
+        let app = launch(["BLOOM_CONTROLS_STAY": "1"])
+        let episode = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label CONTAINS 'Chapter'")).firstMatch
+        for _ in 0..<4 where !episode.exists {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(episode.waitForExistence(timeout: 10), "No episode card on Home")
+        episode.tap()
+        tapPlay(app)
+        let pause = app.buttons["player.pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 15), "The player did not open")
+        sleep(3)
+        XCTAssertTrue(app.buttons["player.next"].exists, "The episode has no next one")
+        chooseSleep(app, "End of this item")
+        sleep(1)
+        if pause.label == "Pause" { pause.tap() }
+        sleep(1)
+        app.sliders["player.position"].adjust(toNormalizedSliderPosition: 0.97)
+        sleep(1)
+        pause.tap()
+        XCTAssertTrue(pause.waitForNonExistence(timeout: 30), "The player did not close at the end of the item")
+        shot("39c-sleep-at-end")
+    }
+
+    /// The sleep timer pauses the film after its minutes; the test makes
+    /// a minute a fifth of a second, so fifteen are three seconds.
+    func testSleepTimer() {
+        let app = XCUIApplication()
+        app.launchEnvironment = MockServer.environment()
+        app.launchEnvironment["BLOOM_SLEEP_MINUTE_SECS"] = "0.2"
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["hero"].waitForExistence(timeout: 30), "Home did not load")
+        sleep(2)
+        playFirstCard(app)
+        let pause = app.buttons["player.pause"]
+        XCTAssertTrue(pause.waitForExistence(timeout: 15), "The player did not open")
+        sleep(4)
+        XCTAssertEqual(pause.label, "Pause", "The film does not play")
+        chooseSleep(app, "15 minutes")
+        XCTAssertTrue(becomes(pause, "label == 'Play'", timeout: 10), "The sleep timer did not pause the film: \(pause.label)")
+        shot("39b-sleep-timer-paused")
+        // The timer is off again.
+        app.buttons["player.settings"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Sleep timer · Off'")).firstMatch.waitForExistence(timeout: 5),
+                      "The timer still runs after it fired")
+    }
+
     /// A subtitle file of the phone, chosen in Files: dev/ios-next puts
     /// `bloom-test.srt` into the simulator's "On My iPhone".
     func testSubtitleFile() throws {

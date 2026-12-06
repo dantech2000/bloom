@@ -670,6 +670,8 @@ final class PlayerModel {
         reporter?.cancel()
         hideTask?.cancel()
         infoTask?.cancel()
+        // The sleep timer ends with its player.
+        setSleep(.off)
         Task { await endSession() }
         mpv?.stop()
         mpv = nil
@@ -910,6 +912,13 @@ final class PlayerModel {
             mpv?.load(url: info.url, header: info.httpHeader, start: 0, paused: state.paused)
             return
         }
+        // The sleep timer's "End of this item": nothing follows.
+        if sleepChoice == .endOfItem {
+            NSLog("PLAYER: sleep timer; the item ended, nothing follows")
+            sleepChoice = .off
+            finished = true
+            return
+        }
         // A queue the user made plays on; the next episode follows the setting.
         if !queue.isEmpty || (info?.next != nil && prefs?.bool("EnableNextEpisodeAutoPlay", default: true) ?? true) {
             // "Are you still watching?" (core's rule): the next episode
@@ -960,6 +969,49 @@ final class PlayerModel {
             try? await Task.sleep(for: .milliseconds(600))
             guard let self, self.frameStepToken == token else { return }
             self.frameStepping = false
+        }
+    }
+
+    /// What the sleep timer does (the Mac's `bloom_core::sleep_timer`).
+    enum SleepChoice: Equatable { case off, minutes(Int), endOfItem }
+    /// The minutes the menu offers.
+    static let sleepMinutes = [15, 30, 45, 60, 90]
+    /// The sleep timer's choice, and the time of its pause. The timer is
+    /// of the player, not of an item: its minutes run on over a queue.
+    private(set) var sleepChoice: SleepChoice = .off
+    private(set) var sleepUntil: Date?
+    private var sleepTask: Task<Void, Never>?
+
+    /// Takes a choice of the menu: playback pauses after the minutes, or
+    /// the player closes at the end of the item instead of playing the next.
+    func setSleep(_ choice: SleepChoice) {
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepChoice = choice
+        sleepUntil = nil
+        guard case .minutes(let minutes) = choice else { return }
+        // A test makes a minute short (BLOOM_SLEEP_MINUTE_SECS).
+        let minute = ProcessInfo.processInfo.environment["BLOOM_SLEEP_MINUTE_SECS"].flatMap(Double.init) ?? 60
+        let wait = Double(minutes) * minute
+        sleepUntil = Date().addingTimeInterval(wait)
+        sleepTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard !Task.isCancelled, let self else { return }
+            self.sleepChoice = .off
+            self.sleepUntil = nil
+            guard self.mpv != nil, !self.finished else { return }
+            NSLog("PLAYER: sleep timer; the time is up")
+            if !self.state.paused { self.togglePause() }
+            AppModel.current?.say("Sleep timer: playback is paused")
+        }
+    }
+
+    /// The words of the sleep timer's row: what runs.
+    var sleepName: String {
+        switch sleepChoice {
+        case .off: "Off"
+        case .endOfItem: "End of this item"
+        case .minutes: sleepUntil.map { "Until " + $0.formatted(date: .omitted, time: .shortened) } ?? "Off"
         }
     }
 
