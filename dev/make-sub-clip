@@ -14,6 +14,14 @@ writes into <folder> (made when missing; files that exist stay):
 The default name is "Subtitle Clip (2026)". Each caption names its format
 ("First caption, PGS"), so a screenshot tells which track plays.
 
+  dev/make-sub-clip --pair <folder> [<name>]
+
+writes a clip with no subtitle in the file and a VobSub pair beside it
+(<name>.eng.idx and <name>.eng.sub), the one kind of image subtitle the
+server never hands over as a file. The default name is "Pair Clip
+(2026)". The pair comes from mkvextract (MKVToolNix); without that tool
+nothing is written, and a line says so.
+
 ffmpeg has no PGS encoder, so the PGS is written here: drawtext renders a
 caption to a bitmap, and the five segment kinds of the format (the
 composition, the window, the palette, the run-length object, the end)
@@ -112,7 +120,43 @@ def write_srt(path, label):
             f.write(f"{n + 1}\n{stamp(start)} --> {stamp(end)}\n{text}, {label}\n\n")
 
 
+def write_pair(folder, name):
+    """The clip with a VobSub .idx/.sub pair as its one subtitle."""
+    import shutil
+    clip = os.path.join(folder, name + ".mkv")
+    idx = os.path.join(folder, name + ".eng.idx")
+    sub = os.path.join(folder, name + ".eng.sub")
+    if all(os.path.exists(p) for p in (clip, idx, sub)):
+        return
+    if not shutil.which("mkvextract"):
+        print("dev/make-sub-clip: no mkvextract in PATH (MKVToolNix); the clip with a VobSub pair is left out",
+              file=sys.stderr)
+        return
+    os.makedirs(folder, exist_ok=True)
+    work = os.path.join(folder, ".make-sub-clip")
+    os.makedirs(work, exist_ok=True)
+    src = os.path.join(work, "vobsub.sup")
+    mks = os.path.join(work, "vobsub.mks")
+    write_sup(src, "VobSub pair")
+    run("ffmpeg", "-loglevel", "error", "-y", "-copyts", "-i", src, "-c:s", "dvdsub",
+        "-bsf:s", f"setts=duration={CAPTION_SECS}/TB", "-f", "matroska", mks)
+    # mkvextract names the index after the .sub it is asked for.
+    run("mkvextract", mks, "tracks", f"0:{sub}")
+    run("ffmpeg", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", f"testsrc2=size={W}x{H}:rate=24:duration={DURATION}",
+        "-f", "lavfi", "-i", f"sine=frequency=440:duration={DURATION}",
+        "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        "-t", str(DURATION), clip)
+    for leftover in (src, mks):
+        os.remove(leftover)
+    os.rmdir(work)
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--pair":
+        if len(sys.argv) not in (3, 4):
+            sys.exit("usage: dev/make-sub-clip --pair <folder> [<name>]")
+        return write_pair(sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else "Pair Clip (2026)")
     if len(sys.argv) not in (2, 3):
         sys.exit(__doc__.strip().splitlines()[2].strip())
     folder = sys.argv[1]

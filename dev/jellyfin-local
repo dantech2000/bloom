@@ -6,23 +6,31 @@
 #                              "<url> <server id> <user id> <user name> <token>"
 #   dev/jellyfin-local down    stop the container; its data stays
 #   dev/jellyfin-local reset   remove the container and its data
+#   dev/jellyfin-local forget-subtitles
+#                              remove the subtitle files the server has
+#                              extracted, so the next request for one is
+#                              the first again (the case that fails for a
+#                              VobSub sidecar, specs/image-subtitles-12.4.md)
 #
 # `dev/test-server` calls `up` for BLOOM_TEST_SERVER=container. The data is
 # in target/jellyfin-local-<tag> (config, cache, media), one folder per
 # image tag, since a server does not open the database of a newer one.
 # The media are clips that ffmpeg makes, 20 seconds each, under the names
 # of films with an open licence, so the server finds posters and backdrops
-# for them when the container reaches the network, and the clip of
+# for them when the container reaches the network, and the clips of
 # dev/make-sub-clip with every kind of subtitle. The account is
 # `bloom-test`; its token is for this server alone.
 #
 # Needs a container engine that answers `docker` (Docker Desktop, Rancher
 # Desktop, colima), ffmpeg, curl and python3. BLOOM_JELLYFIN_IMAGE names the
-# image (`jellyfin/jellyfin:12.1.0` for the version of a server) and
+# image (`jellyfin/jellyfin:12.1` for an older server) and
 # BLOOM_JELLYFIN_PORT the port on this Mac (default 8097). One version runs
-# at a time: `up` stops the container of another tag first.
+# at a time: `up` stops the container of another tag first. The default
+# image names a version, not `latest`: the engine does not pull a tag it
+# has, so a `latest` of two months ago was 12.2.0 and passed for 12.4.
+# `up` says which version answers.
 dir=$(cd "$(dirname "$0")/.." && pwd)
-image=${BLOOM_JELLYFIN_IMAGE:-jellyfin/jellyfin:latest}
+image=${BLOOM_JELLYFIN_IMAGE:-jellyfin/jellyfin:12.4}
 tag=${image##*:}
 data=$dir/target/jellyfin-local-$tag
 port=${BLOOM_JELLYFIN_PORT:-8097}
@@ -62,6 +70,8 @@ media() {
   done
   python3 -I "$dir/dev/make-sub-clip" "$data/media/movies/Subtitle Clip (2026)" </dev/null ||
     die "dev/make-sub-clip could not make the subtitle clip"
+  python3 -I "$dir/dev/make-sub-clip" --pair "$data/media/movies/Pair Clip (2026)" </dev/null ||
+    die "dev/make-sub-clip could not make the clip with a VobSub pair"
 }
 
 # The server answers from a small "starting" server first and drops that
@@ -108,6 +118,7 @@ up() {
   fi
   wait_for_server
   info=$(curl -fsS "$url/System/Info/Public")
+  say "server $(echo "$info" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("Version", "of an unknown version"))')"
   case $info in *'"StartupWizardCompleted":false'*) setup ;; esac
   answer=$(post /Users/AuthenticateByName "{\"Username\":\"$user\",\"Pw\":\"$user\"}") ||
     die "the sign-in of $user failed"
@@ -134,8 +145,14 @@ case ${1:-} in
     rm -rf "$data"
     say "removed the container and $data"
     ;;
+  forget-subtitles)
+    engine
+    [ -n "$(docker ps -q -f "name=^$container\$")" ] || die "$container does not run"
+    docker exec "$container" rm -rf /config/data/subtitles || die "the subtitle files were not removed"
+    say "the server's subtitle files are gone"
+    ;;
   *)
-    echo "usage: dev/jellyfin-local up | down | reset" >&2
+    echo "usage: dev/jellyfin-local up | down | reset | forget-subtitles" >&2
     exit 1
     ;;
 esac

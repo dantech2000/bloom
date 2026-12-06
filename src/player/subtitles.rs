@@ -23,7 +23,8 @@ pub(super) const SUBTITLE_LIMIT: u64 = 256 * 1024 * 1024;
 /// tracks are 300 MB, which would go with the video over the link. A file
 /// that is on its way already is not fetched again (two fetches would
 /// write one file, the second over what mpv reads of the first): a choice
-/// of it is kept in its `Fetch` and counts when the file comes.
+/// of it is kept in its `Fetch` and counts when the file comes, unless
+/// the user chose another subtitle since (`Fetching::chosen`).
 pub(super) fn fetch_subtitles(
     shared: Arc<Shared>,
     tx: mpsc::Sender<Cmd>,
@@ -49,7 +50,7 @@ pub(super) fn fetch_subtitles(
             let path = dir.join(format!("{}-{generation}-{}.{}", std::process::id(), sub.index, subtitle_extension(&sub.url)));
             let fetched = std::fs::create_dir_all(&dir)
                 .map_err(anyhow::Error::from)
-                .and_then(|()| fetch_subtitle(&client, &sub.url, &path, &live));
+                .and_then(|()| fetch_subtitle_file(&client, &sub, &path, &live));
             // The file may have been chosen while it was on its way.
             let select = fetch_over(&mut shared.fetching.lock().unwrap(), generation, sub.index).unwrap_or(sub.select);
             if let Err(err) = fetched {
@@ -87,30 +88,50 @@ pub(super) fn fetch_subtitles(
 /// The files of a load to fetch now: those that start shown and the text
 /// ones (an image track waits for its choice), less the ones on their way
 /// already, whose `Fetch` takes the choice instead. The list forgets the
-/// loads before this one.
-pub(super) fn wanted_files(fetching: &mut Vec<Fetch>, generation: u64, subtitles: Vec<SubtitleFile>) -> Vec<SubtitleFile> {
-    fetching.retain(|fetch| fetch.generation == generation);
+/// loads before this one, and a choice made in one of them.
+pub(super) fn wanted_files(fetching: &mut Fetching, generation: u64, subtitles: Vec<SubtitleFile>) -> Vec<SubtitleFile> {
+    fetching.list.retain(|fetch| fetch.generation == generation);
+    fetching.chosen = fetching.chosen.filter(|(chosen_in, _)| *chosen_in == generation);
+    let list = &mut fetching.list;
     subtitles
         .into_iter()
         .filter(|sub| sub.select || !sub.graphical)
-        .filter(|sub| match fetching.iter_mut().find(|fetch| fetch.index == sub.index) {
+        .filter(|sub| match list.iter_mut().find(|fetch| fetch.index == sub.index) {
             Some(fetch) => {
                 fetch.select |= sub.select;
                 false
             }
             None => {
-                fetching.push(Fetch { generation, index: sub.index, select: sub.select });
+                list.push(Fetch { generation, index: sub.index, select: sub.select });
                 true
             }
         })
         .collect()
 }
 
-/// A fetch is over: whether its file is shown, as asked at the start or
-/// chosen since. None when a later load took the list.
-pub(super) fn fetch_over(fetching: &mut Vec<Fetch>, generation: u64, index: i64) -> Option<bool> {
-    let at = fetching.iter().position(|fetch| fetch.generation == generation && fetch.index == index)?;
-    Some(fetching.swap_remove(at).select)
+/// A fetch is over: whether its file is shown. The last choice of the
+/// user in this load decides: the file is shown when it is the chosen
+/// one, whatever came between. With no choice in this load, the file is
+/// shown as asked at the start. None when a later load took the list.
+pub(super) fn fetch_over(fetching: &mut Fetching, generation: u64, index: i64) -> Option<bool> {
+    let at = fetching.list.iter().position(|fetch| fetch.generation == generation && fetch.index == index)?;
+    let fetch = fetching.list.swap_remove(at);
+    Some(match fetching.chosen {
+        Some((chosen_in, chosen)) if chosen_in == generation => chosen == Some(index),
+        _ => fetch.select,
+    })
+}
+
+/// The worker fetches a file the user chose: with no choice on record
+/// for the load, this one is it. The load forgets the choices made before
+/// it reached the worker, and the command of a choice made in that moment
+/// can come after the load; without this, its file and the one that
+/// starts shown would both be shown as they come. A choice on record is
+/// later than the command and stays.
+pub(super) fn choice_stands(fetching: &mut Fetching, generation: u64, index: i64) {
+    if !matches!(fetching.chosen, Some((chosen_in, _)) if chosen_in == generation) {
+        fetching.chosen = Some((generation, Some(index)));
+    }
 }
 
 /// Marks a subtitle file of the load `generation` as on its way, or as
@@ -128,6 +149,27 @@ pub(super) fn set_pending(shared: &Shared, generation: u64, index: i64, pending:
         _ => return,
     }
     status.tracks_version += 1;
+}
+
+/// The file of one subtitle into `path`. An image file the server refuses
+/// with a 400 is asked for once more: Jellyfin (12.1 to 12.4) fails the
+/// first request for a VobSub sidecar in an `.mks` when the media file has
+/// subtitles of its own that it has not extracted yet, and has the file
+/// ready for the second (specs/image-subtitles-12.4.md). A server before
+/// 12.2 refuses every VobSub, twice then; the caller burns the track in.
+pub(super) fn fetch_subtitle_file(client: &Client, sub: &SubtitleFile, path: &std::path::Path, live: &dyn Fn() -> bool) -> Result<()> {
+    match fetch_subtitle(client, &sub.url, path, live) {
+        Err(err) if sub.graphical && refused(&err) && live() => {
+            log::info!("subtitle {:?} refused once (400): asked for again", sub.title);
+            fetch_subtitle(client, &sub.url, path, live)
+        }
+        result => result,
+    }
+}
+
+/// True for the server's answer 400 to a request.
+fn refused(err: &anyhow::Error) -> bool {
+    matches!(err.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(400)))
 }
 
 /// One subtitle file into `path`, with the token in the header as every

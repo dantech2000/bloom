@@ -599,6 +599,21 @@ fn sub_clip() -> Option<std::path::PathBuf> {
     }
 }
 
+/// The status of the player once `done` says so; a failure of the
+/// player, or 15 s without it, ends the test.
+fn status_when(player: &Player, what: &str, done: &dyn Fn(&PlayerStatus) -> bool) -> PlayerStatus {
+    let deadline = Instant::now() + bloom_core::test_time::secs(15.);
+    loop {
+        let status = player.status();
+        assert!(status.error.is_none(), "{status:?}");
+        if done(&status) {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{what} did not happen: {status:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A server of files by the end of the path; any other path is a 404.
 fn file_server(files: Vec<(&'static str, std::path::PathBuf)>) -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -653,18 +668,7 @@ fn image_subtitle_files_are_tracks_of_their_codec_and_map_by_file() {
     // VobSub is an image track not chosen, so it waits.
     request.subtitles = vec![file(1, "pgssub", true, true), file(3, "srt", false, false), file(2, "vobsub", false, true)];
     player.play(request);
-    let wait = |what: &str, done: &dyn Fn(&PlayerStatus) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            let status = player.status();
-            assert!(status.error.is_none(), "{status:?}");
-            if done(&status) {
-                return status;
-            }
-            assert!(Instant::now() < deadline, "{what} did not happen: {status:?}");
-            thread::sleep(Duration::from_millis(50));
-        }
-    };
+    let wait = |what: &str, done: &dyn Fn(&PlayerStatus) -> bool| status_when(&player, what, done);
     let codec = |status: &PlayerStatus, sid: i64| {
         status.tracks.iter().find(|t| t.kind == TrackKind::Sub && t.id == sid).and_then(|t| t.codec.clone()).unwrap_or_default()
     };
@@ -1403,7 +1407,7 @@ fn a_subtitle_file_on_its_way_is_not_fetched_again() {
         graphical,
     };
     let indexes = |files: Vec<SubtitleFile>| files.iter().map(|f| f.index).collect::<Vec<_>>();
-    let mut fetching = Vec::new();
+    let mut fetching = Fetching::default();
     // At the start: the text file, and no image track that is not shown.
     assert_eq!(indexes(wanted_files(&mut fetching, 1, vec![file(2, false, false), file(3, false, true)])), vec![2]);
     // The text file is chosen while on its way, twice; the image track once.
@@ -1426,6 +1430,261 @@ fn a_subtitle_file_on_its_way_is_not_fetched_again() {
     assert_eq!(player.status().pending_subs, vec![2], "the file of the load before cleared the mark");
     set_pending(&player.shared, new, 2, false);
     assert!(player.status().pending_subs.is_empty());
+}
+
+/// The subtitle the user chose last is the one shown. A film's first
+/// subtitle takes the server over a minute, and the files of every
+/// choice made in that time come together: before, each was shown as
+/// it came, so the last to come stayed (2026-12-05, track 3 and then
+/// track 4: track 3 was on the picture), and a choice of "Off" was
+/// undone by the file.
+#[test]
+fn the_last_subtitle_choice_decides_which_file_is_shown() {
+    let file = |index: i64, select: bool| SubtitleFile {
+        index,
+        url: String::new(),
+        title: String::new(),
+        lang: String::new(),
+        select,
+        graphical: true,
+    };
+    let choose = |fetching: &mut Fetching, generation: u64, index: i64| {
+        fetching.chosen = Some((generation, Some(index)));
+        wanted_files(fetching, generation, vec![file(index, true)]);
+    };
+    // Track 3, then track 4, both on their way: 4 is shown, in either order of coming.
+    let mut fetching = Fetching::default();
+    choose(&mut fetching, 1, 3);
+    choose(&mut fetching, 1, 4);
+    assert_eq!(fetch_over(&mut fetching, 1, 4), Some(true));
+    assert_eq!(fetch_over(&mut fetching, 1, 3), Some(false), "a file chosen before the last choice was shown");
+    // Back to a file that is still on its way: it is the choice again.
+    choose(&mut fetching, 1, 3);
+    choose(&mut fetching, 1, 4);
+    choose(&mut fetching, 1, 3);
+    assert_eq!(fetch_over(&mut fetching, 1, 3), Some(true));
+    assert_eq!(fetch_over(&mut fetching, 1, 4), Some(false));
+    // "Off" (or a track of mpv's own) after a choice: the file is not shown.
+    choose(&mut fetching, 1, 3);
+    fetching.chosen = Some((1, None));
+    assert_eq!(fetch_over(&mut fetching, 1, 3), Some(false), "the file undid the choice of Off");
+    // No choice in the load: the file that starts shown is shown, and a
+    // choice of the load before does not count.
+    let mut fetching = Fetching { chosen: Some((1, None)), ..Default::default() };
+    assert_eq!(wanted_files(&mut fetching, 2, vec![file(5, true)]).len(), 1);
+    assert_eq!(fetching.chosen, None);
+    assert_eq!(fetch_over(&mut fetching, 2, 5), Some(true));
+
+    // The player writes the choice with the load it is made in.
+    let player = Player::default();
+    let generation = player.prepare("Item", 0., false);
+    player.subtitle_chosen(Some(4));
+    assert_eq!(player.shared.fetching.lock().unwrap().chosen, Some((generation, Some(4))));
+    player.subtitle_chosen(None);
+    assert_eq!(player.shared.fetching.lock().unwrap().chosen, Some((generation, None)));
+}
+
+/// The same with the real player and a server that holds a file back:
+/// file 1 is chosen and waits, file 2 is chosen and comes, then file 1
+/// comes: file 2 stays on the picture. And a file that fails after the
+/// user chose another is no failure to report (the app would load the
+/// item again to burn it in).
+#[test]
+fn a_subtitle_file_that_comes_late_does_not_replace_the_last_choice() {
+    use std::sync::atomic::AtomicUsize;
+    let Some(_one) = real_player_turn() else { return };
+    let Some(clip) = silent_clip("bloom-test-late-sub.mp4") else { return };
+    // Files 1 and 3 wait for their gate; 1 is a subtitle then, 3 a 404.
+    let asked = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let gates = Arc::new((Mutex::new([false, false, true, false]), std::sync::Condvar::new()));
+    let open = |index: usize| {
+        gates.0.lock().unwrap()[index] = true;
+        gates.1.notify_all();
+    };
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    {
+        let (asked, gates) = (asked.clone(), gates.clone());
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let (asked, gates) = (asked.clone(), gates.clone());
+                thread::spawn(move || {
+                    let mut request = [0u8; 4096];
+                    let n = std::io::Read::read(&mut stream, &mut request).unwrap_or(0);
+                    let head = String::from_utf8_lossy(&request[..n]).to_string();
+                    let Some(index) = (1..=3).find(|i| head.contains(&format!("/Subtitles/{i}/"))) else { return };
+                    asked[index].fetch_add(1, Ordering::AcqRel);
+                    drop(gates.1.wait_while(gates.0.lock().unwrap(), |open| !open[index]).unwrap());
+                    let answer = match index {
+                        3 => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                        _ => {
+                            let body = format!("1\n00:00:00,000 --> 00:00:30,000\nfile {index}\n");
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                        }
+                    };
+                    let _ = std::io::Write::write_all(&mut stream, answer.as_bytes());
+                });
+            }
+        });
+    }
+    let file = |index: i64| SubtitleFile {
+        index,
+        url: format!("http://127.0.0.1:{port}/Videos/i/s/Subtitles/{index}/0/Stream.srt"),
+        title: format!("file {index}"),
+        lang: "eng".into(),
+        select: true,
+        graphical: false,
+    };
+    let player = Player::default();
+    let _closer = Closer(player.clone());
+    player.play(request(&clip.to_string_lossy(), "late subtitle", 1));
+    let wait = |what: &str, done: &dyn Fn(&PlayerStatus) -> bool| status_when(&player, what, done);
+    let sid = |status: &PlayerStatus, index: i64| status.external_sids.iter().find(|(i, _)| *i == index).map(|(_, sid)| *sid);
+    let shown = |status: &PlayerStatus, index: i64| {
+        sid(status, index).is_some_and(|sid| status.tracks.iter().any(|t| t.kind == TrackKind::Sub && t.id == sid && t.selected))
+    };
+    wait("the start", &|s| s.state == PlayState::Playing);
+    // The choices, as `stream_subtitle` makes them.
+    let choose = |index: i64| {
+        player.subtitle_chosen(Some(index));
+        player.fetch_subtitle_file(file(index));
+    };
+    choose(1);
+    wait("the request for file 1", &|_| asked[1].load(Ordering::Acquire) == 1);
+    choose(2);
+    wait("file 2 on the picture", &|s| shown(s, 2));
+    // File 1 comes now: it is a track, and file 2 stays shown.
+    open(1);
+    let status = wait("file 1 as a track", &|s| {
+        sid(s, 1).is_some_and(|sid| s.tracks.iter().any(|t| t.kind == TrackKind::Sub && t.id == sid)) && s.pending_subs.is_empty()
+    });
+    assert!(shown(&status, 2) && !shown(&status, 1), "the file that came late took the picture: {status:?}");
+    // File 3 is chosen and waits; the user goes back to file 2; file 3
+    // fails: nothing to report.
+    choose(3);
+    wait("the request for file 3", &|_| asked[3].load(Ordering::Acquire) == 1);
+    player.subtitle_chosen(Some(2));
+    player.set_subtitle(sid(&status, 2));
+    open(3);
+    wait("the end of the fetch of file 3", &|s| s.pending_subs.is_empty());
+    assert_eq!(player.take_failed_subtitles(), Vec::<i64>::new(), "a file the user left was reported as lost");
+    player.stop();
+}
+
+/// A chosen file the worker fetches is the choice of the load when the
+/// load has none on record, and a later choice on record stays.
+#[test]
+fn a_fetched_choice_stands_unless_a_later_choice_is_on_record() {
+    let file = |index, select| SubtitleFile { index, url: String::new(), title: String::new(), lang: String::new(), select, graphical: true };
+    // The load forgot the choice; the file that starts shown is on its way.
+    let mut fetching = Fetching::default();
+    wanted_files(&mut fetching, 2, vec![file(0, true)]);
+    choice_stands(&mut fetching, 2, 5);
+    wanted_files(&mut fetching, 2, vec![file(5, true)]);
+    assert_eq!(fetch_over(&mut fetching, 2, 5), Some(true));
+    assert_eq!(fetch_over(&mut fetching, 2, 0), Some(false), "the file that starts shown came last and replaced the choice");
+    // "Off" came after the command of the choice.
+    let mut fetching = Fetching { chosen: Some((2, None)), ..Default::default() };
+    choice_stands(&mut fetching, 2, 5);
+    wanted_files(&mut fetching, 2, vec![file(5, true)]);
+    assert_eq!(fetch_over(&mut fetching, 2, 5), Some(false));
+    // A choice of the load before is none.
+    let mut fetching = Fetching { chosen: Some((1, None)), ..Default::default() };
+    choice_stands(&mut fetching, 2, 5);
+    assert_eq!(fetching.chosen, Some((2, Some(5))));
+}
+
+/// A subtitle chosen while the load is still on its way to the worker
+/// names a file that is not fetched (nothing plays yet). It is void:
+/// the file that starts shown is shown. Before, the choice stood, and
+/// the item played with no subtitle at all.
+#[test]
+fn a_choice_made_before_the_load_does_not_hide_the_subtitle_that_starts_shown() {
+    let Some(_one) = real_player_turn() else { return };
+    let Some(clip) = silent_clip("bloom-test-early-choice.mp4") else { return };
+    let srt = std::env::temp_dir().join(format!("bloom-test-early-choice-{}.srt", std::process::id()));
+    std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:30,000\nfile 2\n").unwrap();
+    let port = file_server(vec![("/Subtitles/2/0/Stream.srt", srt.clone())]);
+    let player = Player::default();
+    let _closer = Closer(player.clone());
+    let generation = player.prepare("early choice", 0., false);
+    player.subtitle_chosen(Some(9));
+    let mut request = request(&clip.to_string_lossy(), "early choice", 1);
+    request.subtitles = vec![SubtitleFile {
+        index: 2,
+        url: format!("http://127.0.0.1:{port}/Videos/i/s/Subtitles/2/0/Stream.srt"),
+        title: "file 2".into(),
+        lang: "eng".into(),
+        select: true,
+        graphical: false,
+    }];
+    assert!(player.play_prepared(generation, request));
+    let status = status_when(&player, "the file as a track", &|s| {
+        let track = s.external_sids.first().and_then(|(_, sid)| s.tracks.iter().find(|t| t.kind == TrackKind::Sub && t.id == *sid));
+        track.is_some() && s.pending_subs.is_empty()
+    });
+    let sid = status.external_sids[0].1;
+    assert!(status.tracks.iter().any(|t| t.kind == TrackKind::Sub && t.id == sid && t.selected), "the file that starts shown is not shown: {status:?}");
+    player.stop();
+    let _ = std::fs::remove_file(srt);
+}
+
+/// An image file the server refuses with a 400 is asked for once more,
+/// and no other file is: Jellyfin fails the first request for a VobSub
+/// sidecar and serves the second (specs/image-subtitles-12.4.md).
+#[test]
+fn an_image_subtitle_refused_once_is_asked_for_again() {
+    use std::sync::atomic::AtomicUsize;
+    // Refuses the first `refusals` requests with a 400, then serves a body.
+    let server = |refusals: usize| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(AtomicUsize::new(0));
+        let count = seen.clone();
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let answer: &[u8] = if count.fetch_add(1, Ordering::AcqRel) < refusals {
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 25\r\nConnection: close\r\n\r\nError processing request."
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile"
+                };
+                let _ = std::io::Write::write_all(&mut stream, answer);
+            }
+        });
+        (port, seen)
+    };
+    let dir = std::env::temp_dir().join(format!("bloom-test-refused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fetch = |refusals: usize, graphical: bool| {
+        let (port, seen) = server(refusals);
+        let client = Client::new(&format!("http://127.0.0.1:{port}"), "device-1").with_session("token", "user");
+        let sub = SubtitleFile {
+            index: 0,
+            url: format!("http://127.0.0.1:{port}/Videos/i/s/Subtitles/0/0/Stream.vobsub"),
+            title: "refused".into(),
+            lang: "eng".into(),
+            select: true,
+            graphical,
+        };
+        let path = dir.join(format!("{refusals}-{graphical}.mks"));
+        let result = fetch_subtitle_file(&client, &sub, &path, &|| true);
+        (result.map(|()| std::fs::read(&path).unwrap()).map_err(|e| format!("{e:#}")), seen.load(Ordering::Acquire))
+    };
+    // Refused once: the second request brings the file.
+    assert_eq!(fetch(1, true), (Ok(b"file".to_vec()), 2));
+    // Refused twice (a server before 12.2): no third request.
+    let (result, requests) = fetch(2, true);
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(requests, 2);
+    // A text file is asked for once.
+    let (result, requests) = fetch(1, false);
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(requests, 1);
+    // A file that comes at once is asked for once.
+    assert_eq!(fetch(0, true), (Ok(b"file".to_vec()), 1));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The quit of the app with an item in the player: the server hears

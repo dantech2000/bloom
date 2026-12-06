@@ -471,8 +471,9 @@ struct Shared {
     /// lock (each draw and each frame reads it); null while no link is
     /// there. The state is never freed (`DisplayClock::start`).
     clock_state: AtomicPtr<pacing::ClockState>,
-    /// The subtitle files on their way (see `fetch_subtitles`).
-    fetching: Mutex<Vec<Fetch>>,
+    /// The subtitle files on their way (see `fetch_subtitles`), and the
+    /// subtitle the user chose last.
+    fetching: Mutex<Fetching>,
     /// The factor of the group on the speed, as last asked for (the bits
     /// of the `f64`): for `Player::sync_state`.
     sync_speed: AtomicU64,
@@ -485,6 +486,19 @@ struct Fetch {
     generation: u64,
     index: i64,
     select: bool,
+}
+
+/// The subtitle files on their way, and the last choice of the user: the
+/// load it was made in and the server index of the subtitle (none for
+/// "Off" and for a track that is mpv's own). The first film's subtitle
+/// can take the server over a minute, and a second choice in that time
+/// is the one that counts: without `chosen` every file that was chosen
+/// once was shown as it came, so the last to come stayed on the picture
+/// (2026-12-05, track 3 and then track 4 of a film: track 3 was shown).
+#[derive(Default)]
+struct Fetching {
+    list: Vec<Fetch>,
+    chosen: Option<(u64, Option<i64>)>,
 }
 
 /// What mpv's update callback gets: the flag for the worker, and the
@@ -638,7 +652,7 @@ impl Default for Player {
                 colours: Mutex::new((0, Vec::new())),
                 clock: Mutex::new(None),
                 clock_state: AtomicPtr::new(ptr::null_mut()),
-                fetching: Mutex::new(Vec::new()),
+                fetching: Mutex::new(Fetching::default()),
                 sync_speed: AtomicU64::new(1f64.to_bits()),
             }),
             commands: Arc::new(Mutex::new(None)),
@@ -843,7 +857,17 @@ impl Player {
     /// shows it when it comes: an image track the user chose, which was
     /// not fetched at the start.
     pub fn fetch_subtitle_file(&self, file: SubtitleFile) {
+        self.subtitle_chosen(Some(file.index));
         self.send(Cmd::FetchSubtitle(file));
+    }
+    /// The user chose a subtitle of the item that plays, by its server
+    /// index (none for "Off" and for a track that is mpv's own). A file
+    /// on its way is shown when it comes only if it is this one, and a
+    /// file that does not come is reported only if it is this one. Not a
+    /// command to the worker: a file can come before the worker's turn.
+    pub fn subtitle_chosen(&self, index: Option<i64>) {
+        let generation = self.shared.load_gen.load(Ordering::Acquire);
+        self.shared.fetching.lock().unwrap().chosen = Some((generation, index));
     }
     /// The server indexes of the chosen subtitle files that did not come
     /// since the last call.
