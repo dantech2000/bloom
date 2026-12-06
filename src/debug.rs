@@ -572,10 +572,33 @@ impl Bloom {
                 }
                 // Opens every group of repeated alerts on the overview.
                 "alerts" => crate::admin::dashboard::open_alert_groups(self, cx),
+                // The sessions of the overview, with their ids.
+                "sessions" => return crate::admin::dashboard::describe_sessions(self),
+                // The "…" menu of a session card, its message form and
+                // its stop question. `write submit <text>` and `write
+                // confirm` run them.
+                other if other.starts_with("session-") => {
+                    let (verb, id) = other.split_once(' ').unwrap_or((other, ""));
+                    let Some(target) = crate::admin::dashboard::session_target(self, id.trim()) else {
+                        return "error: no session with that id takes commands (admin-dialog sessions)".to_string();
+                    };
+                    match verb {
+                        "session-menu" => {
+                            let items = crate::admin::dashboard::session_menu(&target, cx);
+                            let at = gpui_kit::point(px(self.viewport_w - 80.), px(360.));
+                            self.open_admin_menu(items, at, window, cx);
+                        }
+                        "session-message" => crate::admin::dashboard::ask_message(self, &target, cx),
+                        "session-stop" if target.playing.is_some() => crate::admin::dashboard::ask_stop(self, &target, cx),
+                        "session-stop" => return "error: the session plays nothing".to_string(),
+                        _ => return "error: admin-dialog session-menu|session-message|session-stop <id>".to_string(),
+                    }
+                }
                 other => match other.strip_prefix("edit ") {
                     Some(key) if self.config_ask_key(key, cx) => {}
                     _ => {
-                        return "error: admin-dialog newkey | newuser | secret | power | alerts | edit <key> | close"
+                        return "error: admin-dialog newkey | newuser | secret | power | alerts | sessions | \
+                                session-menu|session-message|session-stop <id> | edit <key> | close"
                             .to_string();
                     }
                 },

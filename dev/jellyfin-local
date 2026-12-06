@@ -37,7 +37,10 @@ port=${BLOOM_JELLYFIN_PORT:-8097}
 url=http://127.0.0.1:$port
 container=bloom-jellyfin-local-$tag
 user=bloom-test
-auth='MediaBrowser Client="bloom-dev", Device="dev", DeviceId="bloom-jellyfin-local", Version="1"'
+# A sign-in with a device id ends the token of the sign-in before it with
+# the same id: BLOOM_LOCAL_DEVICE gives a second test instance an id of its
+# own, so two can be signed in at once (dev/test-server sets it).
+auth="MediaBrowser Client=\"bloom-dev\", Device=\"dev\", DeviceId=\"${BLOOM_LOCAL_DEVICE:-bloom-jellyfin-local}\", Version=\"1\""
 
 say() { echo "dev/jellyfin-local: $*" >&2; }
 die() { say "$*"; exit 1; }

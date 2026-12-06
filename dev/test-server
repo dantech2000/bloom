@@ -70,7 +70,9 @@ case $mode in
     ;;
   container)
     # The script prints: url, server id, user id, user name, token.
-    set -- $("$dir/jellyfin-local" up) || exit 1
+    # A device id of its own for each instance but the first kind, so a
+    # second instance does not end the session of the first.
+    set -- $(BLOOM_LOCAL_DEVICE="bloom-jellyfin-local-$name" "$dir/jellyfin-local" up) || exit 1
     [ $# -eq 5 ] || { echo "dev/test-server: dev/jellyfin-local gave no server" >&2; exit 1; }
     write_config "$1" "$2" "Local Jellyfin" "$3" "$4" "$5"
     echo "$config"
