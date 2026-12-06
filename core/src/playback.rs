@@ -109,7 +109,7 @@ pub fn next_track(tracks: &[i64], now: Option<i64>) -> Option<i64> {
 // ----- the request -------------------------------------------------------------
 
 /// One load: the item and the choices for it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Load {
     pub item_id: String,
     pub title: String,

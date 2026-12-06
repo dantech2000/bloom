@@ -19,6 +19,8 @@ use crate::{
 
 /// The "Up next" card comes up this long before the end of an item.
 const UP_NEXT_SECS: f64 = 30.;
+/// The next item is made ready this long before the end (`ahead_tick`).
+const AHEAD_SECS: f64 = 45.;
 /// "Previous" within this time from the start goes to the item before;
 /// later it starts the item again.
 const RESTART_AFTER_SECS: f64 = 5.;
@@ -360,6 +362,48 @@ impl Bloom {
             }
         }
         started
+    }
+
+    /// Near the end of an item, makes the one that follows ready: the
+    /// server names its stream and mpv opens it (`stream::prepare_ahead`),
+    /// so the change of episode has no wait. Only when the queue goes on
+    /// by itself at the end (`advance_at_end`), and not for an item that
+    /// plays from a file of this Mac. Away from the end, what was made
+    /// ready is dropped.
+    pub fn ahead_tick(&mut self) {
+        let s = &self.playback.status;
+        // The end itself: `advance_at_end` loads what was made ready, or
+        // the player closes and drops it.
+        if s.state == PlayState::Ended {
+            return;
+        }
+        let near_end = s.state == PlayState::Playing && s.duration > 0. && s.duration - s.position <= AHEAD_SECS;
+        let episode = self.playback.playing.as_ref().is_some_and(|item| item.kind == ItemKind::Episode);
+        let goes_on = near_end
+            && !self.sync.holds_player()
+            && (!episode || self.prefs.auto_play_next())
+            && self.playback.sleep.choice() != bloom_core::sleep_timer::Choice::EndOfItem;
+        let next = self.queue.upcoming.first().filter(|next| goes_on && !next.is_series());
+        let (Some(next), Some(session)) = (next, &self.session) else {
+            self.ahead_drop();
+            return;
+        };
+        if self.playback.ahead.as_deref() == Some(next.id.as_str()) {
+            return;
+        }
+        self.playback.ahead = Some(next.id.clone());
+        let client = session.client.clone();
+        if crate::downloads::local_source(&self.player, client.server_id.as_deref(), &next.id).is_some() {
+            return;
+        }
+        crate::stream::prepare_ahead(&self.player, client, &next.id, next.display_title());
+    }
+
+    /// Drops the item made ready ahead: nothing will load it.
+    pub fn ahead_drop(&mut self) {
+        if self.playback.ahead.take().is_some() {
+            crate::stream::drop_ahead(&self.player);
+        }
     }
 
     /// Puts an item in the queue of the player: right after the item that

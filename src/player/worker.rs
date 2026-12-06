@@ -333,6 +333,17 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
         // 130 of 962 frames were shown a refresh late; with bilinear, 9 ms
         // and none late.
         init.set_option("cscale", "bilinear")?;
+        // One connection for the start of a file. A Matroska file of
+        // mkvmerge has its index and tags at its end: mpv reads the head,
+        // seeks to the end, and seeks back, and FFmpeg opened a connection
+        // for each (three TLS handshakes; through a proxy that was most of
+        // the wait). With these, FFmpeg asks for the first bytes in ranges
+        // of 64 KiB on a connection it keeps, and a seek while it reads the
+        // head reuses that connection (`http_seek_internal` of FFmpeg 9).
+        // Measured 2026-12-06 on a 2.3 GB episode through Cloudflare, the
+        // median of four starts: 710 ms before, 380 ms with these. A seek
+        // during playback takes the same time as before (310 ms, 8 seeks).
+        init.set_option("stream-lavf-o", "multiple_requests=1,initial_request_size=65536,short_seek_size=65536")?;
         // In a test the sound goes to mpv's null output, which keeps the
         // time of a real one. The CoreAudio output listens for changes of
         // the audio devices of the Mac, and that listener of libmpv
@@ -459,6 +470,11 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
             match event {
                 Ok(Event::LogMessage { prefix, level, text, .. }) => {
                     let text = text.trim_end();
+                    // A line of a verbose level (`BLOOM_MPV_LOG`) can name
+                    // the header mpv sends: the access token.
+                    if text.contains("Token=") || text.to_ascii_lowercase().contains("apikey=") {
+                        continue;
+                    }
                     if level == "error" || level == "fatal" {
                         log::warn!("mpv [{prefix}] {text}");
                     } else {
@@ -555,8 +571,12 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
                         continue;
                     }
                     // The display drives the frames again (held while idle).
-                    if let Some(clock) = shared.clock.lock().unwrap().as_mut() {
-                        clock.set_running(true);
+                    {
+                        let mut clock = shared.clock.lock().unwrap();
+                        shared.rest_at_ns.store(0, Ordering::Release);
+                        if let Some(clock) = clock.as_mut() {
+                            clock.set_running(true);
+                        }
                     }
                     // The draw phase starts from the model again for a new
                     // item: a phase that a slow spell of the compositor
@@ -818,6 +838,11 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
                     worker.forget_subtitles();
                     return Ok(());
                 }
+                Cmd::Prefetch(url) => {
+                    if let Err(err) = mpv.command("prefetch", &[url.as_deref().unwrap_or("")]) {
+                        log::debug!("prefetch refused: {err}");
+                    }
+                }
                 Cmd::Probe(name, reply) => {
                     let _ = reply.send(mpv.get_property::<String>(&name).unwrap_or_default());
                 }
@@ -1071,11 +1096,37 @@ pub(super) fn screenshot_raw(mpv: &Mpv) -> Option<(u32, u32, usize, Vec<u8>)> {
     out
 }
 
+/// The display link runs on for this long after the end of an item.
+const REST_AFTER: Duration = Duration::from_millis(400);
+
 /// Nothing plays: the display link holds, so it does not wake the render
-/// thread sixty times a second for no frame.
+/// thread sixty times a second for no frame. Not at once: mpv's output
+/// waits up to 200 ms for the swap of its last frame, and the swaps are
+/// reported at the ticks of the link. With the link held at the end of a
+/// file, the core of mpv stood for those 200 ms, and the load of the next
+/// episode waited behind it (measured 2026-12-06: 180 ms of a 250 ms
+/// episode change). The render thread holds the link when the time comes
+/// (`rest_when_due`).
 pub(super) fn rest(shared: &Shared) {
-    if let Some(clock) = shared.clock.lock().unwrap().as_mut() {
-        clock.set_running(false);
+    let clock = shared.clock.lock().unwrap();
+    if clock.is_some() {
+        shared.rest_at_ns.store(clock_ns() + REST_AFTER.as_nanos() as u64, Ordering::Release);
+    }
+}
+
+/// Holds the display link when `rest` asked for it and its time is over.
+/// A load since then took the request back.
+pub(super) fn rest_when_due(shared: &Shared) {
+    if shared.rest_at_ns.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    let mut clock = shared.clock.lock().unwrap();
+    let at = shared.rest_at_ns.load(Ordering::Acquire);
+    if at != 0 && clock_ns() >= at {
+        shared.rest_at_ns.store(0, Ordering::Release);
+        if let Some(clock) = clock.as_mut() {
+            clock.set_running(false);
+        }
     }
 }
 
@@ -1174,6 +1225,22 @@ pub(super) fn handle_event(
             }
             if matches!(event, Event::FileLoaded) {
                 worker.add_subtitles = true;
+            }
+            {
+                let mut times = shared.load_times.lock().unwrap();
+                let now = times.since();
+                if matches!(event, Event::FileLoaded) && times.opened_ms.is_none() {
+                    times.opened_ms = now;
+                } else if matches!(event, Event::PlaybackRestart) && times.shown_ms.is_none() {
+                    times.shown_ms = now;
+                    log::info!(
+                        "load of {:?}: stream named after {} ms, file open after {} ms, playing after {} ms",
+                        status.title,
+                        times.resolved_ms.unwrap_or(0),
+                        times.opened_ms.unwrap_or(0),
+                        now.unwrap_or(0),
+                    );
+                }
             }
             if matches!(event, Event::PlaybackRestart)
                 && let Some(pending) = &mut worker.pending

@@ -85,7 +85,10 @@ pub fn assets() -> icons::Assets {
 #[cfg(target_os = "macos")]
 pub fn run() {
     perf::mark_start();
-    env_logger::init_from_env(env_logger::Env::default().default_filter_or("bloom=info"));
+    // Milliseconds in the time of a line: the steps of a load are that close.
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("bloom=info"))
+        .format_timestamp_millis()
+        .init();
 
     let application = gpui_kit::platform::application().with_assets(icons::Assets);
     // The red button and cmd-w close the window and the app stays, as in

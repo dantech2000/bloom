@@ -248,6 +248,8 @@ pub struct PlayerUi {
     /// choices: a wait for a choice that was replaced does nothing.
     pub(crate) sleep: bloom_core::sleep_timer::Timer,
     pub(crate) sleep_count: u64,
+    /// The id of the item made ready ahead of its load (`ahead_tick`).
+    pub(crate) ahead: Option<String>,
 }
 
 /// The page on show, the pages Back and Forward return to, and the scroll places.
@@ -721,6 +723,7 @@ impl Bloom {
                 still: Default::default(),
                 sleep: Default::default(),
                 sleep_count: 0,
+                ahead: None,
             },
             nav: Navigation {
                 page: Page::Home(HomeData::default()),

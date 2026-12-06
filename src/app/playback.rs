@@ -390,6 +390,7 @@ impl Bloom {
 
     pub fn close_player_view(&mut self, cx: &mut Context<Self>) {
         self.playback.open = false;
+        self.ahead_drop();
         if self.phone() {
             crate::set_landscape(false);
         }
@@ -544,6 +545,7 @@ impl Bloom {
                         this.enhanced_tick(cx);
                         this.adaptive_tick(cx);
                         this.events_tick(cx);
+                        this.ahead_tick();
                         // At the end of a file the queue goes on.
                         // In a group the group decides what comes after an item.
                         let ended = ended

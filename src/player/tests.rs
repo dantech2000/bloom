@@ -1825,3 +1825,101 @@ fn a_file_chosen_twice_while_it_comes_is_one_track() {
     assert!(status.pending_subs.is_empty(), "{status:?}");
     player.stop();
 }
+
+/// A silent Matroska clip of 30 s, small enough to be read whole.
+fn plain_clip(name: &str) -> Option<std::path::PathBuf> {
+    let media = std::env::temp_dir().join(name);
+    let encoded = std::process::Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:r=10:d=30"])
+        .args(["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-t", "30"])
+        .arg(&media)
+        .status();
+    match encoded {
+        Ok(status) => assert!(status.success(), "ffmpeg could not make the test clip: {status}"),
+        Err(_) => {
+            eprintln!("ffmpeg not available; skipping");
+            return None;
+        }
+    }
+    Some(media)
+}
+
+/// `file_server` that also tells of each request: the end of its path.
+fn telling_file_server(files: Vec<(&'static str, std::path::PathBuf)>) -> (u16, mpsc::Receiver<&'static str>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, asked) = mpsc::channel();
+    thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0u8; 4096];
+            let n = std::io::Read::read(&mut stream, &mut request).unwrap_or(0);
+            let head = String::from_utf8_lossy(&request[..n]).to_string();
+            let path = head.split_whitespace().nth(1).unwrap_or_default().to_string();
+            let Some((end, file)) = files.iter().find(|(end, _)| path.ends_with(end)) else {
+                let _ = std::io::Write::write_all(&mut stream, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            };
+            let _ = tx.send(*end);
+            let body = std::fs::read(file).unwrap_or_default();
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: video/x-matroska\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            let _ = std::io::Write::write_all(&mut stream, &[head.into_bytes(), body].concat());
+        }
+    });
+    (port, asked)
+}
+
+/// mpv opens the stream of the item that follows while this one plays
+/// (`Player::prefetch`: the `prefetch` command of
+/// `vendor/mpv/patches/mpv/0004`), and the load of that item takes what
+/// was opened: the server is asked for the file once, ahead, and not
+/// again at the load. A libmpv without the patch fails here. What was
+/// opened ahead for one item does not stop the load of another, and
+/// dropping it leaves the item that plays alone.
+#[test]
+fn a_stream_opened_ahead_is_taken_by_its_load() {
+    let Some(_one) = real_player_turn() else { return };
+    let (Some(first), Some(second)) = (plain_clip("bloom-ahead-first.mkv"), plain_clip("bloom-ahead-second.mkv")) else {
+        return;
+    };
+    let (port, asked) = telling_file_server(vec![("first.mkv", first), ("second.mkv", second)]);
+    let url = |name: &str| format!("http://127.0.0.1:{port}/{name}");
+    let wait = bloom_core::test_time::secs(10.);
+    let player = Player::default();
+    let _closer = Closer(player.clone());
+    player.set_target_size(320, 240);
+    player.set_muted(true);
+    player.play(request(&url("first.mkv"), "First", 71));
+    expect(&player, "first loaded", |e| *e == PlayerEvent::Loaded { token: 71 });
+    while asked.try_recv().is_ok() {}
+
+    // The second file is opened while the first plays.
+    player.prefetch(Some(&url("second.mkv")));
+    assert_eq!(asked.recv_timeout(wait), Ok("second.mkv"), "mpv did not open the stream ahead");
+    let status = status_when(&player, "the first item plays on", &|s| s.position > 0.3);
+    assert_eq!((status.title.as_str(), status.state), ("First", PlayState::Playing));
+
+    // Its load asks the server for nothing: mpv has the file.
+    let generation = player.prepare("Second", 0., false);
+    assert!(player.play_prepared(generation, request(&url("second.mkv"), "Second", 72)));
+    expect(&player, "second loaded", |e| *e == PlayerEvent::Loaded { token: 72 });
+    status_when(&player, "the second item plays", &|s| s.title == "Second" && s.position > 0.3);
+    assert_eq!(asked.try_recv().ok(), None, "the load asked for the file again");
+
+    // What is open ahead for one item does not stop the load of another.
+    player.prefetch(Some(&url("second.mkv")));
+    assert_eq!(asked.recv_timeout(wait), Ok("second.mkv"));
+    let generation = player.prepare("First again", 0., false);
+    assert!(player.play_prepared(generation, request(&url("first.mkv"), "First again", 73)));
+    expect(&player, "first loaded again", |e| *e == PlayerEvent::Loaded { token: 73 });
+    assert_eq!(asked.recv_timeout(wait), Ok("first.mkv"));
+
+    // Dropping what was opened ahead leaves the item that plays alone.
+    player.prefetch(Some(&url("second.mkv")));
+    assert_eq!(asked.recv_timeout(wait), Ok("second.mkv"));
+    player.prefetch(None);
+    let at = player.status().position;
+    let status = status_when(&player, "the item plays on after the drop", &|s| s.position > at + 0.5);
+    assert_eq!(status.title, "First again");
+    player.stop();
+}
