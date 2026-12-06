@@ -244,6 +244,10 @@ pub struct PlayerUi {
     pub(crate) last_activity: std::time::Instant,
     /// The play session of "Are you still watching?" (src/still_watching.rs).
     pub(crate) still: bloom_core::still_watching::Session,
+    /// The sleep timer (src/sleep_timer.rs), and the count of its
+    /// choices: a wait for a choice that was replaced does nothing.
+    pub(crate) sleep: bloom_core::sleep_timer::Timer,
+    pub(crate) sleep_count: u64,
 }
 
 /// The page on show, the pages Back and Forward return to, and the scroll places.
@@ -715,6 +719,8 @@ impl Bloom {
                 pip: None,
                 last_activity: std::time::Instant::now(),
                 still: Default::default(),
+                sleep: Default::default(),
+                sleep_count: 0,
             },
             nav: Navigation {
                 page: Page::Home(HomeData::default()),

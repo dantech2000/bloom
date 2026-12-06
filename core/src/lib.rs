@@ -30,6 +30,7 @@ pub mod quality_tags;
 pub mod queue;
 pub mod realtime;
 pub mod search_index;
+pub mod sleep_timer;
 pub mod still_watching;
 pub mod subtitles;
 pub mod syncplay;

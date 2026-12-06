@@ -1380,6 +1380,7 @@ impl Bloom {
         settings.push(self.quality_menu_item(cx));
         settings.extend(self.version_menu_item(cx));
         settings.extend(self.chapters_menu_item(cx));
+        settings.push(self.sleep_timer_menu_item(cx));
         settings.push(MenuItem::separator());
         settings.push(MenuItem::label("settings.speed", "Playback speed"));
         for speed in crate::player::SPEEDS {
