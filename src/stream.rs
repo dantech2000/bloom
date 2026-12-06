@@ -1396,7 +1396,13 @@ impl Bloom {
             "" | "state" => {
                 let status = &self.playback.status;
                 let cap = max_bitrate().map_or("auto".to_string(), |b| (b / 1000).to_string());
-                let link = crate::adaptive::describe(self.sync.in_group());
+                // The data overlay and the controls, for the remote commands.
+                let link = format!(
+                    "{} info={} controls={}",
+                    crate::adaptive::describe(self.sync.in_group()),
+                    self.playback.info,
+                    self.playback.controls_visible
+                );
                 match current() {
                     Some(r) => format!(
                         "method={} cap={cap} session={} reasons=[{}] source={} target={} decoded={}x{} \
