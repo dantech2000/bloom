@@ -22,7 +22,7 @@ use crate::{
     views::{
         cards::{
             CARD_GAP, CARD_RADIUS, CARD_TEXT_H, Cards, artwork, card_frame, card_id,
-            episode_card, icon, indicator, numbered_name, poster_card, progress_bar,
+            episode_card, extra_card, icon, indicator, numbered_name, poster_card, progress_bar,
             section_padded, still_url,
         },
         parts::{icon_button, icon_menu, last_part},
@@ -301,6 +301,24 @@ impl Bloom {
         }
         rows.extend(self.bookmarks_detail_section(item, l.content_left, l.side, cx));
         rows.extend(self.render_cast(data, &client, &l, cx));
+        // The special features and the trailer files of the item.
+        if !data.extras.is_empty() {
+            let w = l.episode_w;
+            let cards = Cards::new(w, data.extras.len(), |i, cx| {
+                extra_card(&data.extras[i], &client, w, self.nav.hovered_card.as_ref(), cx)
+            });
+            rows.push(section_padded(
+                self,
+                "detail.extras",
+                "Extras",
+                None,
+                (w * 9. / 16.).round() + CARD_TEXT_H,
+                cards,
+                l.content_left,
+                l.side,
+                cx,
+            ));
+        }
         // The collections that hold the item; a card opens the collection.
         if !data.collections.is_empty() {
             let w = self.metrics().portrait_w;
@@ -480,7 +498,8 @@ impl Bloom {
         } else if item.is_series() {
             let next = data.next_up.as_ref();
             Some((crate::queue::play_label(next, next.is_some_and(|e| e.resume_secs() > 0)), false))
-        } else if item.is_playable() {
+        } else if item.is_playable() && !item.is_missing() {
+            // (No Play for an episode the server has no file for.)
             let resumable = item.resume_secs() > 0;
             Some((if resumable { "Resume" } else { "Play" }.to_string(), resumable))
         } else {
@@ -772,6 +791,9 @@ fn meta_line(item: &Item, cx: &Context<Bloom>) -> Div {
         .text_color(color);
     if let Some(year) = item.year_label() {
         line = line.child(year);
+    }
+    if let Some(why) = item.availability_label(&crate::jellyfin::today()) {
+        line = line.child(why);
     }
     let runtime = item.runtime_secs().filter(|_| !item.is_series());
     if let Some(secs) = runtime {
@@ -1198,6 +1220,12 @@ fn episode_row(ep: &Item, client: &Client, vw: f32, cx: &mut Context<Bloom>) -> 
     if let Some(score) = ep.community_rating {
         details.push(format!("★ {score:.1}"));
     }
+    // An episode with no file: what it waits for, and no Play on it.
+    let absent = ep.availability_label(&crate::jellyfin::today());
+    if let Some(why) = &absent {
+        details.insert(0, why.clone());
+    }
+    let here = absent.is_none();
     let (open, play) = (ep.clone(), ep.clone());
     let resume = ep.resume_secs() > 0;
     div()
@@ -1216,9 +1244,10 @@ fn episode_row(ep: &Item, client: &Client, vw: f32, cx: &mut Context<Bloom>) -> 
         .child(
             artwork(still, w, h, px(CARD_RADIUS), LucideIcon::Tv, cx)
                 .flex_shrink_0()
+                .when(!here, |el| el.opacity(0.45))
                 .children(progress_bar(ep.progress()))
-                .children(indicator(ep))
-                .child(
+                .children(indicator(ep).filter(|_| here))
+                .when(here, |el| el.child(
                     div()
                         .id(card_id("episode.play", ep)).tooltip(tip("Play"))
                         .absolute()
@@ -1240,7 +1269,7 @@ fn episode_row(ep: &Item, client: &Client, vw: f32, cx: &mut Context<Bloom>) -> 
                             cx.stop_propagation();
                             this.play(&play, resume, window, cx);
                         })),
-                ),
+                )),
         )
         .child(
             div()
@@ -1255,7 +1284,7 @@ fn episode_row(ep: &Item, client: &Client, vw: f32, cx: &mut Context<Bloom>) -> 
                     div()
                         .text_size(px(16.))
                         .font_weight(gpui_kit::FontWeight::MEDIUM)
-                        .text_color(colors.foreground)
+                        .text_color(if here { colors.foreground } else { colors.muted_foreground })
                         .truncate()
                         .child(name),
                 )
@@ -1410,6 +1439,20 @@ impl Bloom {
                         .ok();
                 }));
             }
+        }
+        // The user's own rating; the choice made again takes it away.
+        if !more.is_empty() {
+            more.push(MenuItem::separator());
+        }
+        for (id, label, likes) in [("detail.like", "I like this", true), ("detail.dislike", "Not for me", false)] {
+            let handle = this.clone();
+            more.push(
+                MenuItem::new(id, label)
+                    .checked(item.user_data.likes == Some(likes))
+                    .on_click(move |_, _, cx| {
+                        handle.update(cx, |this, cx| this.rate(likes, cx)).ok();
+                    }),
+            );
         }
         let list_items = self.list_menu_items(&item, cx);
         if !list_items.is_empty() {

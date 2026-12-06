@@ -649,12 +649,27 @@ pub fn episode_card(
         w,
         h,
         episode_line(item),
-        None,
+        // An episode with no file: "Missing", or the day it airs.
+        item.availability_label(&crate::jellyfin::today()),
         LucideIcon::Tv,
         CardRow::None,
         hovered,
         cx,
     )
+}
+
+/// An extra of a film or a show: its picture, its name, and what it is
+/// ("Deleted scene").
+pub fn extra_card(
+    item: &Item,
+    client: &Client,
+    w: f32,
+    hovered: Option<&SharedString>,
+    cx: &mut Context<Bloom>,
+) -> Stateful<Div> {
+    let h = (w * 9. / 16.).round();
+    let url = still_url(item, client, image_px(w));
+    card("extra", item, url, w, h, item.name.clone(), item.extra_label(), LucideIcon::Film, CardRow::None, hovered, cx)
 }
 
 /// Image-only library tile ("My Media").

@@ -353,6 +353,18 @@ pub struct MediaItem {
     /// has not aired yet.
     #[uniffi(default = None)]
     pub premiere: Option<String>,
+    /// The user's own rating: liked, not liked, or none.
+    #[uniffi(default = None)]
+    pub likes: Option<bool>,
+    /// Why an episode cannot play: "Missing", or "Airs 25 Dec 2026" (the
+    /// server lists it and has no file for it). None for an item with a
+    /// file.
+    #[uniffi(default = None)]
+    pub absent: Option<String>,
+    /// What an extra is, in words ("Behind the scenes"); none for an item
+    /// that is no extra.
+    #[uniffi(default = None)]
+    pub extra: Option<String>,
 }
 
 fn media(client: &Client, item: &Item) -> MediaItem {
@@ -394,6 +406,9 @@ fn media(client: &Client, item: &Item) -> MediaItem {
         episode_number: item.index_number,
         quality_tags: enhanced::card_tags(item),
         premiere: item.premiere_label(),
+        likes: item.user_data.likes,
+        absent: item.availability_label(&bloom_core::jellyfin::today()),
+        extra: item.extra_label(),
     }
 }
 
@@ -512,6 +527,9 @@ pub struct Detail {
     /// A show's creators (people of kind Creator), for "Created by".
     #[uniffi(default = [])]
     pub creators: Vec<PersonName>,
+    /// The special features and the trailer files of a film or a show.
+    #[uniffi(default = [])]
+    pub extras: Vec<MediaItem>,
 }
 
 /// A person's name with the id of their page.
@@ -895,6 +913,7 @@ impl Server {
                 cast,
                 collections: medias(&client, &data.collections),
                 creators: creators(&data.item),
+                extras: medias(&client, &data.extras),
             })
         })
         .await
@@ -943,6 +962,13 @@ impl Server {
     pub async fn set_favorite(&self, item_id: String, favorite: bool) -> Result<(), BloomError> {
         let client = self.signed_in()?;
         run(move || client.set_favorite(&item_id, favorite).map(drop).map_err(Into::into)).await
+    }
+
+    /// The user's own rating of an item: liked, not liked, or none. The
+    /// answer is the rating the server kept.
+    pub async fn set_rating(&self, item_id: String, likes: Option<bool>) -> Result<Option<bool>, BloomError> {
+        let client = self.signed_in()?;
+        run(move || client.set_rating(&item_id, likes).map(|data| data.likes).map_err(Into::into)).await
     }
 
     /// How to play an item, as the server decides it. `from_start` ignores

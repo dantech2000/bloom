@@ -65,6 +65,12 @@ media() {
     "Elephants Dream (2006)" "Cosmos Laundromat (2015)" "Night of the Living Dead (1968)"; do
     clip "$data/media/movies/$film/$film.mkv"
   done
+  # The extras of a film: two special features and a trailer file, in
+  # the folders Jellyfin reads them from (the Extras row of the detail
+  # page).
+  clip "$data/media/movies/Sintel (2010)/behind the scenes/The Making of Sintel.mkv"
+  clip "$data/media/movies/Sintel (2010)/deleted scenes/The Scene on the Bridge.mkv"
+  clip "$data/media/movies/Sintel (2010)/trailers/Sintel Trailer.mkv"
   for episode in 01 02 03; do
     clip "$data/media/shows/Pioneer One (2010)/Season 01/Pioneer One S01E$episode.mkv"
   done

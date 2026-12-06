@@ -25,7 +25,9 @@ sessions; GET /mock/counts counts the library pages and searches served;
 POST /mock/search?hold=1 holds every search answer until ?hold=0;
 GET /mock/accept-language gives the Accept-Language of the last request;
 POST /mock/subtitle-extras gives an item three chapters and a second
-subtitle file.
+subtitle file; POST /mock/missing-episodes turns the user's "missing
+episodes" setting on (a season of The Night Desk then lists two episodes
+with no file).
 POST /mock/folders adds a library of folders (until the next reset).
 
 BLOOM_MOCK_EXTRA_MOVIES=N adds N films ("The Extra Reel 1" ...) to the
@@ -146,6 +148,13 @@ def build():
         order.append(item["Id"])
         return item
 
+    def aside(item):
+        """An item with an id and no place in a list: an extra of a film,
+        an episode with no file. Only its own requests give it."""
+        add(item)
+        order.pop()
+        return item
+
     movies = add({"Id": ident("lib movies"), "Name": "Movies", "Type": "CollectionFolder",
                   "CollectionType": "movies"})
     shows = add({"Id": ident("lib shows"), "Name": "Shows", "Type": "CollectionFolder",
@@ -191,6 +200,27 @@ def build():
                      "Overview": f"Episode {episode_n} of season {season_n}.",
                      "ImageTags": {"Primary": "p"}, "SeriesPrimaryImageTag": "p",
                      "UserData": user_data(episode_n, played=watched)})
+            # Two episodes the server has no file for, after the last one
+            # of the first season of the second show: one that aired and
+            # one that airs in 2099. Only a user who asked for missing
+            # episodes gets them (GET /Shows/{id}/Episodes).
+            if s == 1 and season_n == 1:
+                for episode_n, day in ((episodes + 1, "2020-03-01"), (episodes + 2, "2099-01-15")):
+                    aside({"Id": ident(f"{name} s{season_n}e{episode_n}"), "Name": f"Chapter {episode_n}",
+                           "Type": "Episode", "ParentId": season["Id"], "SeriesId": series["Id"],
+                           "SeriesName": name, "SeasonId": season["Id"], "SeasonName": season["Name"],
+                           "IndexNumber": episode_n, "ParentIndexNumber": season_n,
+                           "LocationType": "Virtual", "PremiereDate": f"{day}T00:00:00.0000000Z",
+                           "Overview": f"Episode {episode_n} of season {season_n}; the server has no file for it.",
+                           "ImageTags": {}, "BackdropImageTags": [], "SeriesPrimaryImageTag": "p",
+                           "UserData": user_data(1)})
+    # The extras of the first film: two special features and a trailer file.
+    film = ident(MOVIES[0][0])
+    for name, kind, extra in (("The Making of the Harbour", "Video", "BehindTheScenes"),
+                              ("The Scene on the Pier", "Video", "DeletedScene"),
+                              ("The Long Harbour: Trailer", "Trailer", "Trailer")):
+        aside({"Id": ident(f"extra {name}"), "Name": name, "Type": kind, "ExtraType": extra, "_extra_of": film,
+               "RunTimeTicks": 6 * 60 * TICKS, "MediaType": "Video", "UserData": user_data(1)})
     first = [ident(name) for name, _ in MOVIES[:4]]
     add({"Id": ident("boxset one"), "Name": "The Harbour Films", "Type": "BoxSet", "ParentId": boxsets["Id"],
          "ChildCount": len(first), "Overview": "A collection of the mock library.",
@@ -664,6 +694,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, REMOTE)
         if method == "GET" and lower == "/mock/playbackinfo":
             return self.send(200, PLAYBACK_ASKS)
+        if method == "POST" and lower == "/mock/missing-episodes":
+            # The user asked for the episodes with no file (until the next
+            # reset).
+            USER["Configuration"]["DisplayMissingEpisodes"] = True
+            return self.send(204)
         if method == "POST" and lower == "/mock/subtitle-extras":
             EXTRAS["on"] = True
             return self.send(204)
@@ -855,9 +890,22 @@ class Handler(BaseHTTPRequestHandler):
         match = re.fullmatch(r"/shows/([0-9a-f]{32})/episodes", lower)
         if match:
             season = (q.get("seasonId") or [""])[0]
-            episodes = [i for i in all_items() if i["Type"] == "Episode" and i["SeriesId"] == match[1]
-                        and (not season or i["SeasonId"] == season)]
+            # The episodes with no file: as `isMissing` says, or as the
+            # user's settings say without it (Jellyfin's rule).
+            asked = (q.get("isMissing") or [""])[0].lower()
+            absent = asked == "true" or (not asked and USER["Configuration"].get("DisplayMissingEpisodes"))
+            episodes = [i for i in ITEMS.values() if i["Type"] == "Episode" and i["SeriesId"] == match[1]
+                        and (not season or i["SeasonId"] == season)
+                        and ((i.get("LocationType") == "Virtual") == (asked == "true") if asked
+                             else absent or i.get("LocationType") != "Virtual")]
+            episodes.sort(key=lambda i: (i["ParentIndexNumber"], i["IndexNumber"]))
             return self.send(200, page(episodes, q))
+        # The extras of an item: a plain list, as Jellyfin answers.
+        match = re.fullmatch(r"(?:/users/[^/]+)?/items/([0-9a-f]{32})/(specialfeatures|localtrailers)", lower)
+        if match:
+            trailers = match[2] == "localtrailers"
+            return self.send(200, [public(i) for i in ITEMS.values() if i.get("_extra_of") == match[1]
+                                   and (i["Type"] == "Trailer") == trailers])
         match = re.fullmatch(r"/items/([0-9a-f]{32})/similar", lower)
         if match:
             base = ITEMS.get(match[1], {})
@@ -1017,6 +1065,13 @@ class Handler(BaseHTTPRequestHandler):
                 entries.remove(entry)
                 entries.insert(min(int(match[3]), len(entries)), entry)
             return self.send(204)
+        # The user's own rating: ?likes=true|false (none is a like).
+        match = re.fullmatch(r"(?:/users/[^/]+/items|/useritems)/([0-9a-f]{32})/rating", lower)
+        if match and match[1] in ITEMS:
+            data = ITEMS[match[1]]["UserData"]
+            likes = (parse_qs(urlparse(self.path).query).get("likes") or ["true"])[0].lower()
+            data["Likes"] = likes == "true"
+            return self.send(200, data)
         match = re.fullmatch(r"(?:/users/[^/]+)?/(?:user)?(playeditems|favoriteitems)/([0-9a-f]{32})", lower)
         if match and match[2] in ITEMS:
             data = ITEMS[match[2]]["UserData"]
@@ -1067,6 +1122,11 @@ class Handler(BaseHTTPRequestHandler):
             ORDER.remove(match[1])
             print(f"mock-jellyfin: playlist deleted {match[1]}", file=sys.stderr, flush=True)
             return self.send(204)
+        match = re.fullmatch(r"(?:/users/[^/]+/items|/useritems)/([0-9a-f]{32})/rating", lower)
+        if match and match[1] in ITEMS:
+            data = ITEMS[match[1]]["UserData"]
+            data.pop("Likes", None)
+            return self.send(200, data)
         match = re.fullmatch(r"(?:/users/[^/]+)?/(?:user)?(playeditems|favoriteitems)/([0-9a-f]{32})", lower)
         if match and match[2] in ITEMS:
             data = ITEMS[match[2]]["UserData"]

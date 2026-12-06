@@ -314,6 +314,8 @@ pub struct DetailData {
     pub similar: Vec<Item>,
     /// The collections that hold the item ("Included in").
     pub collections: Vec<Item>,
+    /// The special features and trailer files of a film or a show.
+    pub extras: Vec<Item>,
     /// Audio track picked on the page: its place among the audio streams.
     pub audio: Option<usize>,
     /// Subtitle picked on the page: `Some(None)` is "Off".
@@ -620,8 +622,13 @@ pub fn discover_query() -> ItemQuery {
 pub fn load_detail(client: &Client, known: &Item) -> Result<DetailData> {
     let item_id = known.id.as_str();
     let is = |wanted: ItemKind| known.kind == wanted;
-    let (item, seasons, next_up, episodes, similar, collections) = std::thread::scope(|scope| {
+    let (item, seasons, next_up, episodes, similar, collections, extras) = std::thread::scope(|scope| {
         let item = scope.spawn(|| client.item(item_id));
+        // The row is optional; the page loads without it.
+        let extras = scope.spawn(|| match is(ItemKind::Movie) || is(ItemKind::Series) {
+            true => client.extras(item_id).unwrap_or_default(),
+            false => Vec::new(),
+        });
         // "Included in" is optional (a server before 12.0 has no such
         // request); the page loads without it.
         let collections = scope.spawn(|| client.collections_of(item_id, INCLUDED_IN_ITEMS).unwrap_or_default());
@@ -658,6 +665,7 @@ pub fn load_detail(client: &Client, known: &Item) -> Result<DetailData> {
             episodes.join().map_err(|_| stopped())??,
             similar.join().map_err(|_| stopped())?,
             collections.join().map_err(|_| stopped())?,
+            extras.join().map_err(|_| stopped())?,
         ))
     })?;
     let mut fresh = DetailData {
@@ -666,6 +674,7 @@ pub fn load_detail(client: &Client, known: &Item) -> Result<DetailData> {
         episodes,
         similar,
         collections,
+        extras,
         ..Default::default()
     };
     // An item opened by id alone has no kind until now.
@@ -684,6 +693,7 @@ pub fn load_detail(client: &Client, known: &Item) -> Result<DetailData> {
         }
         if matches!(item.kind, ItemKind::Movie | ItemKind::Series) {
             fresh.similar = client.similar(item_id, 12).unwrap_or_default();
+            fresh.extras = client.extras(item_id).unwrap_or_default();
         }
     }
     // The card that opened an episode page does not always carry the

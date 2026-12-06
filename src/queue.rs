@@ -413,6 +413,9 @@ impl Bloom {
         if self.playback.playing.is_none() {
             return false;
         }
+        if self.refuse_missing(&item, cx) {
+            return true;
+        }
         let name = item.name.clone();
         if next {
             self.queue.upcoming.insert(0, item);

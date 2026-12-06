@@ -315,6 +315,12 @@ impl Bloom {
                 cx,
             ));
 
+        let episodes = group("Episodes", cx).child(field(
+            "Show missing episodes",
+            "A season also lists the episodes the server has no file for, and those not aired yet.",
+            server_check("DisplayMissingEpisodes", false, self, cx),
+            cx,
+        ));
         let up_next = self.prefs.up_next_card();
         let next = group("Next episode", cx)
             .child(field(
@@ -500,6 +506,7 @@ impl Bloom {
             .child(audio)
             .child(quality)
             .child(next)
+            .child(episodes)
             .child(buttons)
             .child(sync)
             .child(remote)

@@ -484,6 +484,11 @@ final class AppModel {
     }
 
     func play(_ item: MediaItem, fromStart: Bool = false, audio: Int64? = nil, subtitle: Int64? = nil, version: String? = nil) {
+        // An episode the server lists and has no file for.
+        if let why = item.absent {
+            say(why == "Missing" ? "The server has no file for \(item.name)" : "\(item.name): \(why.prefix(1).lowercased() + why.dropFirst())")
+            return
+        }
         if playElsewhere([item], start: fromStart ? 0 : Double(item.resumeSecs)) { return }
         playing = PlayRequest(item: item, fromStart: fromStart, audioIndex: audio, subtitleIndex: subtitle, mediaSourceId: version)
     }
@@ -941,6 +946,16 @@ final class AppModel {
     func hideFromRow(_ item: MediaItem, nextUp: Bool) async {
         try? await server?.hideFromRow(itemId: item.id, nextUp: nextUp)
         await refresh(titles: false)
+    }
+
+    /// The user's own rating: liked or not; the same choice again takes
+    /// the rating away (the Mac's `rate`).
+    func rate(_ item: MediaItem, likes: Bool) async {
+        do {
+            _ = try await server?.setRating(itemId: item.id, likes: item.likes == likes ? nil : likes)
+        } catch {
+            say("Could not save the rating")
+        }
     }
 
     func togglePlayed(_ item: MediaItem) async {

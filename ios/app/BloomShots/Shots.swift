@@ -765,6 +765,92 @@ final class Shots: XCTestCase {
 
     /// Playlists: a film goes into a new playlist from its page's More
     /// menu; the playlist page lists it and plays it.
+    /// The detail page's extras, the user's own rating, and the episodes
+    /// the server has no file for (the mock: The Long Harbour has three
+    /// extras; the first season of The Night Desk two absent episodes).
+    func testDetailExtras() {
+        MockServer.request("POST", "/mock/missing-episodes")
+        let app = launch()
+        func card(_ title: String) -> XCUIElement {
+            let card = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label BEGINSWITH %@", title)).firstMatch
+            for _ in 0..<6 where !card.exists {
+                app.swipeUp()
+                sleep(1)
+            }
+            XCTAssertTrue(card.waitForExistence(timeout: 10), "No card of \(title) on Home")
+            return card
+        }
+        func openMore() {
+            let more = app.buttons["detail.more"]
+            XCTAssertTrue(more.waitForExistence(timeout: 15))
+            sleep(2)
+            let mores = app.buttons.matching(identifier: "detail.more").allElementsBoundByIndex
+            (mores.first(where: \.isHittable) ?? more).tap()
+        }
+        func likes() -> Bool? {
+            let item = MockServer.json("/Items/9b282f60904c2931b6f32b70115e12b8") as? [String: Any]
+            return (item?["UserData"] as? [String: Any])?["Likes"] as? Bool
+        }
+        card("The Long Harbour").tap()
+        // The rating: a choice, the other choice, and the same one again.
+        openMore()
+        XCTAssertTrue(app.buttons["I like this"].waitForExistence(timeout: 5), "No rating in the More menu")
+        shot("41a-rating-menu")
+        app.buttons["I like this"].tap()
+        sleep(2)
+        XCTAssertEqual(likes(), true, "The server did not get the like")
+        openMore()
+        app.buttons["Not for me"].tap()
+        sleep(2)
+        XCTAssertEqual(likes(), false, "The server did not get the other choice")
+        openMore()
+        shot("41b-rating-chosen")
+        app.buttons["Not for me"].tap()
+        sleep(2)
+        XCTAssertNil(likes(), "The same choice again did not take the rating away")
+        // The extras: a row with what each one is.
+        let extras = app.descendants(matching: .any)["detail.extras"]
+        for _ in 0..<5 where !extras.exists {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(extras.waitForExistence(timeout: 5), "No Extras row")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Behind the scenes'")).firstMatch.exists,
+                      "An extra does not say what it is")
+        shot("41c-extras")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Deleted scene'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 15), "An extra's page has no Play")
+        shot("41d-extra-page")
+        app.terminate()
+
+        // The episodes with no file: named in the list, and they do not play.
+        let again = launch()
+        _ = again
+        // A card of the show on Home is an episode's; its page links to
+        // the season, whose page lists the episodes.
+        card("The Night Desk").tap()
+        let season = app.buttons["detail.season-link"]
+        if season.waitForExistence(timeout: 15) {
+            sleep(2)
+            season.tap()
+            sleep(2)
+        }
+        let missing = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Missing'")).firstMatch
+        let unaired = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Airs 15 Jan 2099'")).firstMatch
+        for _ in 0..<8 where !unaired.exists {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(missing.exists, "The missing episode is not listed")
+        XCTAssertTrue(unaired.exists, "The episode not aired yet is not listed")
+        shot("41e-missing-episodes")
+        missing.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["toast"].waitForExistence(timeout: 5), "A missing episode gave no reason")
+        XCTAssertFalse(app.buttons["player.close"].exists, "A missing episode opened the player")
+        shot("41f-missing-toast")
+    }
+
     func testLists() {
         let app = launch()
         let card = firstCard(app)

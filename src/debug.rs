@@ -147,7 +147,7 @@ pub fn setting_socket() -> String {
 /// answer to an unknown one. A new verb goes here too.
 const COMMANDS: &[&str] = &[
     "home", "back", "search", "library", "item", "resize", "scroll", "hero", "hover-card", "play",
-    "stop", "track", "tracks", "chapter", "sleep", "load-times", "audio-output", "mute", "playall", "next", "libraries", "previous", "enqueue",
+    "stop", "track", "tracks", "chapter", "sleep", "rate", "load-times", "audio-output", "mute", "playall", "next", "libraries", "previous", "enqueue",
     "hover", "queue", "pip", "window-front", "window-back", "pause", "seek", "admin", "meta", "admin-edit", "admin-config",
     "admin-discard", "write", "admin-save", "admin-dialog", "connect", "authorize",
     "authorize-close", "je", "tags", "show", "scrub", "type", "a11y", "menu", "settings",
@@ -454,7 +454,11 @@ impl Bloom {
                 for i in 0..count {
                     let window = send!(Id, windows, c"objectAtIndex:", i => usize);
                     if command == "window-front" {
-                        send!((), window, c"orderFront:", std::ptr::null_mut() => Id);
+                        // In front of the windows of the other apps too,
+                        // with no change of the active app: a window
+                        // behind a full-size one is not painted, and a
+                        // screenshot of it is an old frame.
+                        send!((), window, c"orderFrontRegardless");
                     } else {
                         send!((), window, c"orderBack:", std::ptr::null_mut() => Id);
                     }
@@ -470,6 +474,9 @@ impl Bloom {
             },
             "still-watching" => return self.still_watching_debug(rest, cx),
             "sleep" => return self.sleep_timer_debug(rest, cx),
+            // rate like|dislike: the rating of the detail page's item,
+            // as the More menu sets it (the same choice again clears it).
+            "rate" => self.rate(rest.trim() == "like", cx),
             // The steps of the newest load, in milliseconds.
             "load-times" => {
                 let times = self.player.load_times();
@@ -660,6 +667,13 @@ impl Bloom {
             // Opens a page of the settings; "password" opens that form.
             "settings" => match rest {
                 "password" => self.ask_new_password(cx),
+                // `settings check <Key>` flips a checkbox of the server's
+                // user settings, as a click on it does (a save).
+                check if check.starts_with("check ") => {
+                    let key = check.trim_start_matches("check ").trim();
+                    let on = self.prefs.flag(key, false);
+                    self.set_user_config(key, serde_json::Value::Bool(!on), cx);
+                }
                 audio if audio.starts_with("audio-language") => {
                     return self.debug_audio_language(audio.trim_start_matches("audio-language").trim(), window, cx);
                 }
@@ -1362,13 +1376,17 @@ impl Bloom {
                 ids(&d.items)
             ),
             Page::Detail(d) => format!(
-                "detail {:?} kind={} id={} loading={} seasons={} episodes={}{}",
+                "detail {:?} kind={} id={} loading={} seasons={} episodes={} absent={} extras={} likes={:?} favorite={}{}",
                 d.item.name,
                 d.item.kind,
                 d.item.id,
                 d.loading,
                 d.seasons.len(),
                 d.episodes.len(),
+                d.episodes.iter().filter(|episode| episode.is_missing()).count(),
+                d.extras.len(),
+                d.item.user_data.likes,
+                d.item.user_data.is_favorite,
                 d.seasons
                     .first()
                     .map(|season| format!(" season0={}", season.id))

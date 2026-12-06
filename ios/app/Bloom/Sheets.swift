@@ -247,6 +247,13 @@ struct PlaybackSettings: View {
             } footer: {
                 Text("Auto plays the file as it is when the connection carries it; on a slower one, the highest quality that fits. On cellular, the lower of the two maximums applies.")
             }
+            Section {
+                ServerToggle(title: "Show missing episodes", key: "DisplayMissingEpisodes", fallback: false)
+            } header: {
+                Text("Episodes")
+            } footer: {
+                Text("A season also lists the episodes the server has no file for, and those not aired yet.")
+            }
             Section("Next episode") {
                 ServerToggle(title: "Play the next episode automatically", key: "EnableNextEpisodeAutoPlay", fallback: true)
                 Toggle("Show the Up next card", isOn: Binding(get: { prefs.upNextCard },

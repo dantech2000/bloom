@@ -24,6 +24,56 @@ impl Bloom {
         self.mark_now(item_id, Mark::Favorite, favorite, cx);
     }
 
+    /// Sets the user's own rating of the item on the detail page: liked,
+    /// not liked, or none. The choice made again takes the rating away.
+    /// The menu shows it at once; a failure puts the rating of before back.
+    pub fn rate(&mut self, likes: bool, cx: &mut Context<Self>) {
+        let Page::Detail(data) = &mut self.nav.page else {
+            return;
+        };
+        let before = data.item.user_data.likes;
+        let wanted = (before != Some(likes)).then_some(likes);
+        data.item.user_data.likes = wanted;
+        let item_id = data.item.id.clone();
+        self.rebuild_detail_menus(cx);
+        cx.notify();
+        let request_id = item_id.clone();
+        self.fetch(
+            cx,
+            move |client| client.set_rating(&request_id, wanted),
+            move |this, result, cx| {
+                let failed = result.as_ref().err().map(|err| format!("{err:#}"));
+                if let Page::Detail(data) = &mut this.nav.page
+                    && data.item.id == item_id
+                {
+                    match result {
+                        Ok(user_data) => data.item.user_data = user_data,
+                        Err(_) => data.item.user_data.likes = before,
+                    }
+                    this.rebuild_detail_menus(cx);
+                }
+                if let Some(text) = failed {
+                    this.toast("Could not save the rating", text, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// An episode the server has no file for cannot play: the reason
+    /// shows, and the caller stops.
+    pub(crate) fn refuse_missing(&mut self, item: &Item, cx: &mut Context<Self>) -> bool {
+        let Some(why) = item.availability_label(&crate::jellyfin::today()) else {
+            return false;
+        };
+        let text = match why.as_str() {
+            "Missing" => "The server has no file for it.".to_string(),
+            _ => format!("{why}. The server has no file for it yet."),
+        };
+        self.toast(item.name.clone(), text, cx);
+        true
+    }
+
     /// Sets the watched or the favourite state of an item: the buttons of
     /// the detail page and the player show it at once, the answer of the
     /// server replaces it, and a failure puts the state of before back.
@@ -134,6 +184,9 @@ impl Bloom {
     }
 
     pub fn play(&mut self, item: &Item, resume: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_missing(item, cx) {
+            return;
+        }
         // With a target set, the item plays there (see `src/cast`).
         if self.cast_play(std::slice::from_ref(item), resume, cx)
             || self.sync_play(std::slice::from_ref(item), resume, cx)
