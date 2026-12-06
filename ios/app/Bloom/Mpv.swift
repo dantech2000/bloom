@@ -80,6 +80,11 @@ final class Mpv {
             "demuxer-max-bytes": "64MiB",
             "demuxer-max-back-bytes": "16MiB",
             "tls-verify": "yes",
+            // One connection for the start of a file: FFmpeg asks for the
+            // head in ranges on a connection it keeps, so the seek to the
+            // index at the end of a Matroska file and back opens no new
+            // one (the Mac's worker has the numbers).
+            "stream-lavf-o": "multiple_requests=1,initial_request_size=65536,short_seek_size=65536",
         ]
         if let roots = Bundle.main.path(forResource: "cacert", ofType: "pem") {
             options["tls-ca-file"] = roots
