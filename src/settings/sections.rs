@@ -282,6 +282,37 @@ impl Bloom {
                 "The server keeps the track you chose for an item and names it again.",
                 server_check("RememberAudioSelections", true, self, cx),
                 cx,
+            ))
+            .child(field(
+                "Audio output",
+                "The device of this Mac the player sends its sound to. System default follows the output chosen in macOS.",
+                select_field(
+                    "settings.audio-output",
+                    self.audio_output_label(),
+                    "MacBook Pro Speakers (not connected)",
+                    |app| {
+                        let current = app.config.audio_device.as_ref().map(|d| d.uid.clone());
+                        let mut choices = vec![Choice::new("System default", current.is_none(), |this, cx| {
+                            this.set_audio_output(None, cx)
+                        })];
+                        for device in crate::audio_output::devices() {
+                            let on = current.as_deref() == Some(device.uid.as_str());
+                            choices.push(Choice::new(device.name.clone(), on, move |this, cx| {
+                                this.set_audio_output(Some(device.clone()), cx)
+                            }));
+                        }
+                        choices
+                    },
+                    cx,
+                ),
+                cx,
+            ))
+            .child(field(
+                "Send Dolby and DTS to the receiver",
+                "A Dolby or DTS track goes to the output as it is, for a receiver or soundbar on HDMI or optical that decodes it. The volume of the app does not change such a track. Speakers, headphones and other outputs that cannot take it get the decoded sound.",
+                checkbox("settings.check.passthrough", self.audio_passthrough(), cx)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_audio_passthrough(cx))),
+                cx,
             ));
 
         let up_next = self.prefs.up_next_card();

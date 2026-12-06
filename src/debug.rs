@@ -147,7 +147,7 @@ pub fn setting_socket() -> String {
 /// answer to an unknown one. A new verb goes here too.
 const COMMANDS: &[&str] = &[
     "home", "back", "search", "library", "item", "resize", "scroll", "hero", "hover-card", "play",
-    "stop", "track", "tracks", "chapter", "sleep", "mute", "playall", "next", "libraries", "previous", "enqueue",
+    "stop", "track", "tracks", "chapter", "sleep", "audio-output", "mute", "playall", "next", "libraries", "previous", "enqueue",
     "hover", "queue", "pip", "window-front", "window-back", "pause", "seek", "admin", "meta", "admin-edit", "admin-config",
     "admin-discard", "write", "admin-save", "admin-dialog", "connect", "authorize",
     "authorize-close", "je", "tags", "show", "scrub", "type", "a11y", "menu", "settings",
@@ -470,6 +470,7 @@ impl Bloom {
             },
             "still-watching" => return self.still_watching_debug(rest, cx),
             "sleep" => return self.sleep_timer_debug(rest, cx),
+            "audio-output" => return self.audio_output_debug(rest, cx),
             // `key <keystroke>` ("," "." "enter" "shift-n"): the key goes
             // through the window's own dispatch to the focused element, as a
             // key the user typed would. Nothing reaches the system's input.
