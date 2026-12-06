@@ -770,6 +770,11 @@ impl Bloom {
         let limit = self.config.download_limit_gb;
         let limit_text = limit.map_or("No limit".to_string(), |gb| format!("{gb} GB"));
         let parallel = self.config.download_parallel.unwrap_or(1).clamp(1, 2);
+        let size = self.config.download_quality;
+        let size_text = bloom_core::download_quality::choices(None, None, None, None)
+            .into_iter()
+            .find(|choice| choice.bitrate == size)
+            .map_or("Original".to_string(), |choice| choice.label);
         let used = engine.used_bytes();
         let free = engine.free_bytes();
         let space = match free {
@@ -824,6 +829,24 @@ impl Bloom {
                 )),
                 cx,
             ))
+            .child(field(
+                "Size",
+                "Under Original, the server makes a smaller copy of a bigger file, with stereo sound. A copy cannot go on from where it stopped; it starts again. \"Download as\" in the More menu of a film chooses the size for that one.",
+                select("settings.downloads.size", size_text, "1080p · 8 Mbps", cx).on_click(cx.listener(
+                    move |this, event: &ClickEvent, window, cx| {
+                        let choices = bloom_core::download_quality::choices(None, None, None, None)
+                            .into_iter()
+                            .map(|choice| {
+                                Choice::new(choice.label, choice.bitrate == size, move |this, cx| {
+                                    this.set_download_quality(choice.bitrate, cx)
+                                })
+                            })
+                            .collect();
+                        this.open_choices(choices, event.position(), window, cx);
+                    },
+                )),
+                cx,
+            ))
             .child(field("Space", space, div(), cx));
         if self.downloads.allowed == Some(false) {
             card = card.child(
@@ -849,6 +872,54 @@ impl Bloom {
         self.save_config(cx);
         engine().set_options(move |o| o.limit_bytes = gb.map(|gb| gb.saturating_mul(1_000_000_000)));
         cx.notify();
+    }
+
+    pub fn set_download_quality(&mut self, bitrate: Option<u64>, cx: &mut Context<Self>) {
+        self.config.download_quality = bitrate.filter(|bitrate| *bitrate > 0);
+        self.save_config(cx);
+        cx.notify();
+    }
+
+    /// The entries of "Download as" for an item that is not downloaded:
+    /// the file as it is and the smaller copies under its bitrate, with
+    /// the bytes of each. Empty when there is no choice to make.
+    pub fn download_as_items(&self, item: &Item, version: Option<&str>, cx: &mut Context<Self>) -> Vec<MenuItem> {
+        if !self.downloads_allowed() || !self.downloads.may_convert || !item.has_file() || engine().state_of(&item.id).is_some() {
+            return Vec::new();
+        }
+        let source = bloom_core::versions::pick(&item.media_sources, &item.id, version);
+        let codec = source.and_then(|s| {
+            s.media_streams
+                .iter()
+                .find(|stream| stream.kind == bloom_core::jellyfin::StreamKind::Video)
+                .and_then(|stream| stream.codec.as_deref())
+        });
+        let choices = bloom_core::download_quality::choices(
+            source.and_then(|s| s.bitrate),
+            codec,
+            item.runtime_secs(),
+            source.and_then(|s| s.size),
+        );
+        if choices.len() < 2 {
+            return Vec::new();
+        }
+        let this = cx.entity().downgrade();
+        choices
+            .into_iter()
+            .enumerate()
+            .map(|(at, choice)| {
+                let (this, target, version) = (this.clone(), item.clone(), version.map(str::to_string));
+                let mut entry = MenuItem::new(SharedString::from(format!("detail.download-as.{at}")), choice.label);
+                if let Some(bytes) = choice.bytes {
+                    // The file's size is known; a copy's is counted from its bitrate.
+                    let about = if choice.bitrate.is_some() { "About " } else { "" };
+                    entry = entry.detail(format!("{about}{}", format_bytes(bytes)));
+                }
+                entry.on_click(move |_, _, cx| {
+                    this.update(cx, |this, cx| this.download_sized(&target, version.as_deref(), choice.bitrate, cx)).ok();
+                })
+            })
+            .collect()
     }
 
     pub fn set_download_parallel(&mut self, n: u8, cx: &mut Context<Self>) {

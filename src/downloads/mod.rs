@@ -120,6 +120,9 @@ pub struct DownloadsState {
     /// `EnableContentDownloading` of the user; unknown until the server
     /// answered.
     pub allowed: Option<bool>,
+    /// `EnableVideoPlaybackTranscoding` of the user: without it the
+    /// server makes no smaller copy, and no size is offered.
+    pub may_convert: bool,
     poll: Option<Task<()>>,
     /// What the Downloads page lists; see [`ui::Listing`].
     listing: RefCell<ui::Listing>,
@@ -198,18 +201,20 @@ impl Bloom {
             |client| {
                 let me = client.me()?;
                 let allowed = me["Policy"]["EnableContentDownloading"].as_bool().unwrap_or(false);
+                let may_convert = me["Policy"]["EnableVideoPlaybackTranscoding"].as_bool().unwrap_or(true);
                 let sent = offline::flush(&client).unwrap_or_else(|err| {
                     log::warn!("offline positions not sent: {err:#}");
                     0
                 });
-                Ok((allowed, sent))
+                Ok((allowed, may_convert, sent))
             },
             move |this, result, cx| {
                 if this.session.as_ref().map(|s| &s.user_id) != Some(&opened) {
                     return;
                 }
-                if let Ok((allowed, sent)) = result {
+                if let Ok((allowed, may_convert, sent)) = result {
                     this.downloads.allowed = Some(allowed);
+                    this.downloads.may_convert = may_convert;
                     if sent > 0 {
                         this.toast("Downloads", format!("Sent the position of {sent} offline play(s)."), cx);
                     }
@@ -256,6 +261,12 @@ impl Bloom {
     /// The same for one version of the item (a media source id); none is
     /// the item's own file.
     pub fn download_version(&mut self, item: &Item, version: Option<&str>, cx: &mut Context<Self>) {
+        self.download_sized(item, version, self.config.download_quality, cx);
+    }
+
+    /// The same under `quality` bits per second ("Download as"); none is
+    /// the file as it is, whatever the size of the settings.
+    pub fn download_sized(&mut self, item: &Item, version: Option<&str>, quality: Option<u64>, cx: &mut Context<Self>) {
         if self.downloads.offline {
             self.toast("Downloads", "The server cannot be reached.", cx);
             return;
@@ -269,7 +280,7 @@ impl Bloom {
             return;
         }
         let fresh = engine.state_of(&item.id).is_none();
-        if let Err(err) = engine.add_version(item, version) {
+        if let Err(err) = engine.add_sized(item, version, quality) {
             log::warn!("download refused: {err:#}");
             self.toast("Downloads", "The server sent an item that cannot be saved safely.", cx);
             return;
@@ -306,7 +317,7 @@ impl Bloom {
             return;
         }
         // One step for the season: the index is written once.
-        match engine.add_many(episodes.iter().filter(|e| e.has_file())) {
+        match engine.add_many_sized(episodes.iter().filter(|e| e.has_file()), self.config.download_quality) {
             Ok(0) => {}
             Ok(added) => self.note_queued(added, None, cx),
             Err(err) => log::warn!("download refused: {err:#}"),

@@ -291,6 +291,28 @@ impl Client {
         self.post(&format!("/Sessions/{session_id}/Command"), body).map(drop)
     }
 
+    /// False when the server's policy keeps the user from a conversion of
+    /// the picture. The server then answers a request for a smaller copy
+    /// with the file as it is, in a transport stream (measured on 12.4:
+    /// 6.9 MB where 2 MB were asked for). With no answer the user may:
+    /// the server has the last word.
+    pub fn may_convert_video(&self) -> bool {
+        self.get::<serde_json::Value>("/Users/Me", &[])
+            .ok()
+            .and_then(|me| me["Policy"]["EnableVideoPlaybackTranscoding"].as_bool())
+            .unwrap_or(true)
+    }
+
+    /// Ends the server's conversion for a play session of this device.
+    /// The server ends it by itself some time after the client went; a
+    /// failure here is only a line in the log.
+    pub fn end_encoding(&self, play_session_id: &str) {
+        let query = [("deviceId", self.device_id.to_string()), ("playSessionId", play_session_id.to_string())];
+        if let Err(err) = self.call(Method::Delete, "/Videos/ActiveEncodings", &query) {
+            log::info!("the server's conversion was not ended: {err:#}");
+        }
+    }
+
     /// Shows a message on another session, for `timeout_ms` (the client
     /// decides how).
     pub fn session_message(&self, session_id: &str, header: &str, text: &str, timeout_ms: u32) -> Result<()> {

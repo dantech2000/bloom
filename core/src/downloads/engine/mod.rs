@@ -52,6 +52,9 @@ use crate::{
     jellyfin::{Client, Item, ItemKind},
 };
 
+mod copy;
+#[cfg(test)]
+mod copy_tests;
 mod fetch;
 mod index;
 mod job;
@@ -132,6 +135,11 @@ pub struct Entry {
     /// item's own file.
     #[serde(default)]
     pub source_id: Option<String>,
+    /// The size asked for, in bits per second: the server makes a smaller
+    /// copy of a bigger file (`download_quality`). None is the file as
+    /// it is.
+    #[serde(default)]
+    pub quality: Option<u64>,
     /// Bytes per second right now; 0 when not downloading.
     #[serde(skip)]
     pub speed: f64,
@@ -196,6 +204,7 @@ impl Entry {
             file: None,
             added: unix_now(),
             source_id: None,
+            quality: None,
             speed: 0.,
             cancel: Arc::new(AtomicBool::new(false)),
             generation,
@@ -211,10 +220,17 @@ impl Entry {
         let meta: Value = serde_json::from_slice(&fs::read(folder.join(META_FILE)).ok()?).ok()?;
         let item = meta.get("Item")?;
         let file = meta["File"].as_str().filter(|file| check_file_name(file).is_ok())?;
-        let total = size_of(&meta);
+        // A copy has its name only when it is whole, and no size before
+        // that; its part file is worth nothing (it starts again).
+        let quality = copy_of(&meta);
         let length = |name: &str| fs::metadata(folder.join(name)).ok().filter(|m| m.is_file()).map(|m| m.len());
+        let total = match quality {
+            Some(_) => length(file),
+            None => size_of(&meta),
+        };
         let (state, done) = match length(file) {
             Some(whole) if total.is_none_or(|total| total == whole) => (EntryState::Done, whole),
+            _ if quality.is_some() => (EntryState::Paused, 0),
             _ => (EntryState::Paused, length(&format!("{file}.part")).unwrap_or(0)),
         };
         let mut entry = Self {
@@ -236,6 +252,7 @@ impl Entry {
             // The version the folder was made for, so a resume asks for
             // that file again.
             source_id: meta["SourceId"].as_str().filter(|id| check_id("media source id", id).is_ok()).map(str::to_string),
+            quality,
             speed: 0.,
             cancel: Arc::new(AtomicBool::new(false)),
             generation: Generation::default(),
@@ -524,7 +541,7 @@ impl State {
 
     /// Puts an item in the queue; see [`Engine::add`]. True when the
     /// entries changed.
-    fn add(&mut self, item: &Item, source_id: Option<&str>) -> Result<bool> {
+    fn add(&mut self, item: &Item, source_id: Option<&str>, quality: Option<u64>) -> Result<bool> {
         if self.owner.is_none() {
             return Err(NotOwner.into());
         }
@@ -545,6 +562,7 @@ impl State {
                     check_id("media source id", id)?;
                     entry.source_id = Some(id.to_string());
                 }
+                entry.quality = quality.filter(|bitrate| *bitrate > 0);
                 entry.validate()?;
                 self.entries.push(entry);
                 Ok(true)
@@ -602,6 +620,7 @@ struct Job {
     server_id: String,
     item_id: String,
     source_id: Option<String>,
+    quality: Option<u64>,
     generation: Generation,
     client: Client,
     folder: PathBuf,
@@ -801,8 +820,15 @@ impl Engine {
     /// source of the item; none is its own file). An item in the list
     /// already keeps the version it has: its part file is of that file.
     pub fn add_version(&self, item: &Item, source_id: Option<&str>) -> Result<()> {
+        self.add_sized(item, source_id, None)
+    }
+
+    /// The same, with a size: under `quality` bits per second the server
+    /// makes a smaller copy of a bigger file. An item in the list already
+    /// keeps the size it has.
+    pub fn add_sized(&self, item: &Item, source_id: Option<&str>, quality: Option<u64>) -> Result<()> {
         let mut s = self.inner.lock();
-        let changed = s.add(item, source_id)?;
+        let changed = s.add(item, source_id, quality)?;
         self.inner.commit(s, changed);
         Ok(())
     }
@@ -811,13 +837,18 @@ impl Engine {
     /// episodes of a season). Returns how many went in or started again;
     /// an item that is refused is left out, with a line in the log.
     pub fn add_many<'a>(&self, items: impl IntoIterator<Item = &'a Item>) -> Result<usize> {
+        self.add_many_sized(items, None)
+    }
+
+    /// The same, each under `quality` bits per second (see `add_sized`).
+    pub fn add_many_sized<'a>(&self, items: impl IntoIterator<Item = &'a Item>, quality: Option<u64>) -> Result<usize> {
         let mut s = self.inner.lock();
         if s.owner.is_none() {
             return Err(NotOwner.into());
         }
         let mut added = 0;
         for item in items {
-            match s.add(item, None) {
+            match s.add(item, None, quality) {
                 Ok(changed) => added += changed as usize,
                 Err(err) => log::warn!("download refused: {err:#}"),
             }

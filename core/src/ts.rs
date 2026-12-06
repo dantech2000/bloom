@@ -87,9 +87,22 @@ pub fn is_whole(have: f64, runtime: f64) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
+
+    /// A stream of `secs` seconds for a test: a time stamp at each
+    /// second, and packets with none between them.
+    pub(crate) fn stream(secs: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for sec in 0..=secs {
+            bytes.extend(packet(sec * 90_000, 0xE0, 0));
+            for _ in 0..3 {
+                bytes.extend(filler());
+            }
+        }
+        bytes
+    }
 
     /// A packet that starts a PES with this time stamp.
     fn packet(stamp: u64, stream: u8, adaptation: usize) -> Vec<u8> {

@@ -49,6 +49,7 @@ pub(super) fn schedule(weak: Weak<Inner>) {
                 server_id,
                 item_id: entry.item_id.clone(),
                 source_id: entry.source_id.clone(),
+                quality: entry.quality,
                 generation,
                 client,
                 folder,
@@ -177,13 +178,14 @@ pub(super) fn download_run(inner: &Arc<Inner>, job: &Job, again: bool) -> Result
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null);
     if meta.get("Item").is_none() {
-        meta = fetch_meta(client, item_id, server_id, source_id).map_err(failed)?;
+        meta = fetch_meta(client, item_id, server_id, source_id, job.quality).map_err(failed)?;
         job.check(inner)?;
         write_json(&meta_path, &meta).map_err(failed)?;
     }
     let item = meta["Item"].clone();
     let source = item["MediaSources"].get(0).cloned().unwrap_or(Value::Null);
-    let total = source["Size"].as_u64().filter(|n| *n > 0);
+    // A copy has no size before it is whole; `copy::run` sets its estimate.
+    let total = source["Size"].as_u64().filter(|n| *n > 0 && copy_of(&meta).is_none());
     let file = meta["File"]
         .as_str()
         .map(str::to_string)
@@ -224,6 +226,11 @@ pub(super) fn download_run(inner: &Arc<Inner>, job: &Job, again: bool) -> Result
     }
     job.check(inner)?;
 
+    // A smaller copy: the server makes it while it sends it.
+    if let Some(bitrate) = copy_of(&meta) {
+        return copy::run(inner, job, &agent, &item, &file, bitrate);
+    }
+
     // The media file.
     let final_path = folder.join(&file);
     let part = folder.join(format!("{file}.part"));
@@ -255,7 +262,7 @@ pub(super) fn download_run(inner: &Arc<Inner>, job: &Job, again: bool) -> Result
         // now, so the item is read again first (once in a download).
         if start > 0 && total == Some(start) {
             if !again {
-                let fresh = fetch_meta(client, item_id, server_id, source_id).map_err(failed)?;
+                let fresh = fetch_meta(client, item_id, server_id, source_id, job.quality).map_err(failed)?;
                 if size_of(&fresh) != total {
                     job.check(inner)?;
                     start_over(folder, &part, false);
@@ -282,7 +289,7 @@ pub(super) fn download_run(inner: &Arc<Inner>, job: &Job, again: bool) -> Result
                 // has now the download starts over. A part file that came
                 // whole in this request is the new file and stays.
                 if got != want && !again {
-                    let fresh = fetch_meta(client, item_id, server_id, source_id).map_err(failed)?;
+                    let fresh = fetch_meta(client, item_id, server_id, source_id, job.quality).map_err(failed)?;
                     let size = size_of(&fresh);
                     if size != total {
                         job.check(inner)?;
@@ -354,6 +361,11 @@ pub(super) fn finish(inner: &Arc<Inner>, job: &Job, part: &Path, media: &Path, s
     let _ = fs::remove_file(tag_file(part));
     set_done(inner, job, size, 0.);
     Ok(())
+}
+
+/// The bitrate of the copy a `meta.json` is of; none for the file as it is.
+pub(super) fn copy_of(meta: &Value) -> Option<u64> {
+    meta["Copy"]["Bitrate"].as_u64().filter(|bitrate| *bitrate > 0)
 }
 
 /// The size of the media file in a `meta.json`; none when the server did
