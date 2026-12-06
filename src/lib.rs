@@ -22,6 +22,7 @@ mod events;
 mod hidden;
 mod icons;
 mod images;
+mod link;
 mod lists;
 mod macos;
 mod menus;
@@ -94,9 +95,12 @@ pub fn run() {
     // The red button and cmd-w close the window and the app stays, as in
     // Music and TV: a click on the Dock icon opens it again.
     application.on_reopen(reopen_window);
+    // A `bloom://` link, also the one that started the app.
+    application.on_open_urls(link::deliver);
     application.run(|cx: &mut App| {
         let config = init(cx);
         open_main_window(cx, config);
+        link::watch(cx);
     });
 }
 

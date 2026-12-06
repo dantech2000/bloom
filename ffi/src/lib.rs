@@ -212,6 +212,42 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
         .unwrap_or_else(|| "a panic".into())
 }
 
+// ----- Links ----------------------------------------------------------------
+
+/// Where a `bloom://` link leads (core's `link::Target`).
+#[derive(uniffi::Enum, Debug, PartialEq)]
+pub enum LinkTarget {
+    Home,
+    Item { id: String },
+    Play { id: String },
+    Search { query: String },
+}
+
+/// A link to the app, as core read it.
+#[derive(uniffi::Record, Debug, PartialEq)]
+pub struct AppLink {
+    pub target: LinkTarget,
+    /// The server the link is for, when it says so.
+    pub server: Option<String>,
+}
+
+/// Reads a link to the app; None for any other text. The text comes from
+/// outside the app.
+#[uniffi::export]
+pub fn parse_link(url: String) -> Option<AppLink> {
+    use bloom_core::link::Target;
+    let link = bloom_core::link::parse(&url)?;
+    Some(AppLink {
+        target: match link.target {
+            Target::Home => LinkTarget::Home,
+            Target::Item(id) => LinkTarget::Item { id },
+            Target::Play(id) => LinkTarget::Play { id },
+            Target::Search(query) => LinkTarget::Search { query },
+        },
+        server: link.server,
+    })
+}
+
 // ----- Languages ------------------------------------------------------------
 
 /// The user's languages, most wanted first, as iOS lists them

@@ -76,6 +76,12 @@ final class AppModel {
     var home: Home?
     var libraries: [MediaItem] = []
     var tab: AppTab = .home
+    /// The pages pushed on Home; a link to an item adds its page here.
+    var homePath = NavigationPath()
+    /// The text a link asks Search for; the Search page takes it.
+    var searchRequest: String?
+    /// A link that came before the main screen; it opens there.
+    @ObservationIgnored private var pendingLink: AppLink?
     var playing: PlayRequest? {
         didSet {
             // The player of a new request is made here, not in a view's body.
@@ -352,6 +358,10 @@ final class AppModel {
             offline = false
             screen = .main
             if wasOffline { cameBack() }
+            if let link = pendingLink {
+                pendingLink = nil
+                open(link)
+            }
             openSocket()
             loadTitleIndex()
             Task { await prefs.ensureLoaded(server) }
@@ -509,6 +519,82 @@ final class AppModel {
         }
         if playElsewhere([item], start: fromStart ? 0 : Double(item.resumeSecs)) { return }
         playing = PlayRequest(item: item, fromStart: fromStart, audioIndex: audio, subtitleIndex: subtitle, mediaSourceId: version)
+    }
+
+    // MARK: Links
+
+    /// A `bloom://` link from the system. The text comes from outside the
+    /// app: core reads it, and only an id of the server's form goes on.
+    func open(url: URL) {
+        guard let link = parseLink(url: url.absoluteString) else {
+            NSLog("APPLINK: not a link of the app (%d bytes)", url.absoluteString.utf8.count)
+            return
+        }
+        open(link)
+    }
+
+    private func open(_ link: AppLink) {
+        // Before the sign-in or the first load, the link waits.
+        guard screen == .main, let server, let signedIn = active else {
+            pendingLink = link
+            return
+        }
+        NSLog("APPLINK: %@", String(describing: link.target))
+        if let wanted = link.server,
+           wanted.caseInsensitiveCompare(signedIn.serverId.replacingOccurrences(of: "-", with: "")) != .orderedSame {
+            say("This link is for another server")
+            return
+        }
+        if offline {
+            say("The server is away")
+            return
+        }
+        if case .play(let id) = link.target {
+            Task {
+                guard let item = try? await server.detail(itemId: id).item else {
+                    say("Could not open the item")
+                    return
+                }
+                if item.isSeries { play(all: [item]) } else if item.playable { play(item) } else { show(item) }
+            }
+            return
+        }
+        // A page under the full-screen player would not show.
+        if playing != nil, !miniPlayer {
+            say("Stop the video to open this link")
+            return
+        }
+        // One sheet at a time, and none over the page of a link.
+        account = false
+        settings = false
+        showPlayOn = false
+        showDashboard = false
+        showSyncPlay = false
+        addRequest = nil
+        switch link.target {
+        case .home:
+            homePath = NavigationPath()
+            tab = .home
+        case .search(let query):
+            searchRequest = query
+            tab = .search
+        case .item(let id):
+            Task {
+                guard let item = try? await server.detail(itemId: id).item else {
+                    say("Could not open the item")
+                    return
+                }
+                show(item)
+            }
+        case .play:
+            break
+        }
+    }
+
+    /// Pushes the page of an item on Home.
+    private func show(_ item: MediaItem) {
+        tab = .home
+        homePath.append(Route.item(item))
     }
 
     /// Plays from a place (a bookmark), wherever plays go.

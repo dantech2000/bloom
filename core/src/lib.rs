@@ -21,6 +21,7 @@ pub mod fsutil;
 pub mod images;
 pub mod jellyfin;
 pub mod languages;
+pub mod link;
 pub mod log_follow;
 pub mod news;
 pub mod options;

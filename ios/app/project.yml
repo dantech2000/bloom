@@ -62,6 +62,13 @@ targets:
         # Sound plays on with the screen locked or the app behind another.
         UIBackgroundModes:
           - audio
+        # Links to the app: bloom://item/<id>, play/<id>, search?q=, home
+        # (core/src/link.rs reads them).
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER).link
+            CFBundleTypeRole: Viewer
+            CFBundleURLSchemes:
+              - bloom
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
         NSAppTransportSecurity:

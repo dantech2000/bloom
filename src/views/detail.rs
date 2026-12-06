@@ -1465,6 +1465,15 @@ impl Bloom {
         if !more.is_empty() {
             more.push(MenuItem::separator());
         }
+        // A `bloom://` link to this page, for a note or a shortcut.
+        if let Some(server) = self.session.as_ref().map(|s| s.server_id.clone()) {
+            let url = bloom_core::link::item_url(&item.id, &server);
+            let handle = this.clone();
+            more.push(MenuItem::new("detail.copy-link", "Copy link").on_click(move |_, _, cx| {
+                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url.clone()));
+                handle.update(cx, |this, cx| this.toast("Link copied", "", cx)).ok();
+            }));
+        }
         // "Reload page" reads the page from the server again; "Refresh
         // metadata…" (under Manage) asks the server to scan the item.
         let handle = this.clone();

@@ -359,3 +359,35 @@ fn no_card_stays_hovered_over_a_change_of_the_page(cx: &mut TestAppContext) {
     });
     assert_eq!(hovered(cx), None, "Back kept the hovered card");
 }
+
+/// A link of the system (`src/link.rs`) that comes on the sign-in screen
+/// opens once a session is there. A link for another server, and a page
+/// under a video that plays, change nothing.
+#[gpui_kit::test]
+fn a_link_before_the_sign_in_waits_for_the_session(cx: &mut TestAppContext) {
+    let server = MockServer::start(|method, path, _| plain(method, path));
+    let (bloom, cx) = app(cx);
+    let link = |url: &str| bloom_core::link::parse(url).expect("a link");
+    bloom.update_in(cx, |this, window, cx| {
+        this.open_link(link("bloom://search?q=desk"), window, cx);
+        assert!(this.pending_link.is_some(), "no session yet: the link waits");
+        assert!(matches!(this.nav.page, Page::Home(_)));
+        add_server(this, "one", &server.url, "u1");
+        assert!(this.open_session("one", "u1", cx));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    bloom.update_in(cx, |this, window, cx| {
+        assert!(this.pending_link.is_none());
+        assert!(matches!(&this.nav.page, Page::Search(data) if data.typed == "desk"), "the link opened");
+        this.open_link(link("bloom://home?server=0123456789abcdef0123456789abcdef"), window, cx);
+        assert!(matches!(this.nav.page, Page::Search(_)), "a link for another server");
+        this.playback.open = true;
+        this.open_link(link("bloom://home"), window, cx);
+        assert!(matches!(this.nav.page, Page::Search(_)), "a page under a video");
+        this.playback.open = false;
+        this.open_link(link("bloom://home"), window, cx);
+        assert!(matches!(this.nav.page, Page::Home(_)));
+    });
+    cx.run_until_parked();
+}

@@ -851,6 +851,44 @@ final class Shots: XCTestCase {
         shot("41f-missing-toast")
     }
 
+    /// Links to the app (`bloom://`): the page of an item, a search, Home,
+    /// a play, a text that is no link, and a link that starts the app.
+    func testLinks() {
+        let app = launch()
+        let film = "9b282f60904c2931b6f32b70115e12b8"
+        let hero = app.descendants(matching: .any)["hero"]
+        // The system hands the link to the app that runs (`app.open` would
+        // start the app again).
+        func go(_ url: URL) { XCUIDevice.shared.system.open(url) }
+        go(URL(string: "bloom://item/\(film)")!)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 15), "The link did not open the page")
+        XCTAssertTrue(app.staticTexts["The Long Harbour"].firstMatch.waitForExistence(timeout: 5), "Not the page of the item")
+        sleep(2)
+        shot("42a-link-item")
+        // A text that is no link changes nothing, and asks the server nothing.
+        go(URL(string: "bloom://item/..%2F..%2FSystem%2FShutdown")!)
+        go(URL(string: "bloom://signout")!)
+        sleep(2)
+        XCTAssertTrue(app.buttons["detail.play"].exists, "A text that is no link moved the page")
+        go(URL(string: "bloom://search?q=harbour")!)
+        let found = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label BEGINSWITH 'The Long Harbour'")).firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: 15), "The link did not search")
+        shot("42b-link-search")
+        go(URL(string: "bloom://home")!)
+        XCTAssertTrue(hero.waitForExistence(timeout: 10), "The link did not go Home")
+        sleep(1)
+        XCTAssertFalse(app.buttons["detail.play"].exists, "Home still has the page of the item on it")
+        go(URL(string: "bloom://play/\(film)")!)
+        XCTAssertTrue(app.descendants(matching: .any)["Video"].waitForExistence(timeout: 20), "The link did not play")
+        app.terminate()
+        // A link that starts the app: it waits for the first load.
+        app.open(URL(string: "bloom://item/\(film)")!)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 40), "The link that started the app did not open the page")
+        sleep(2)
+        shot("42c-link-cold")
+    }
+
     /// A server that starts (the mock answers 503 "Jellyfin Server is
     /// loading" for a while): the app comes back by itself, sooner than
     /// its 30 seconds between two looks at a server that is away.

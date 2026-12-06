@@ -153,7 +153,7 @@ const COMMANDS: &[&str] = &[
     "authorize-close", "je", "tags", "show", "scrub", "type", "a11y", "menu", "settings",
     "plugin-config", "branding", "airplay", "access", "triggers", "awake", "updates", "nowplaying",
     "syncplay", "lists", "events", "socket-inject", "cast", "downloads", "connection",
-    "chromecast", "subs", "quality", "episodes", "rows", "perf", "theme", "glass", "mpv",
+    "chromecast", "subs", "quality", "episodes", "link", "rows", "perf", "theme", "glass", "mpv",
     "mpv-set", "stream", "quit", "pacing", "hero-video", "sizes", "prefs", "catalog", "menubar",
     "action", "appearance", "reopen", "frame", "key", "still-watching", "state", "backups", "logs-follow",
     "activity",
@@ -772,6 +772,13 @@ impl Bloom {
             "version" => return self.debug_version(rest, window, cx),
             // Opens or closes the episode list of the player.
             "episodes" => self.toggle_episode_picker(window, cx),
+            // A `bloom://` link, as the system hands it over. `link
+            // pending` says whether one waits for the sign-in.
+            "link" if rest == "pending" => return format!("pending={}", self.pending_link.is_some()),
+            "link" => match bloom_core::link::parse(rest) {
+                Some(link) => self.open_link(link, window, cx),
+                None => return "error: not a link of the app".into(),
+            },
             "rows" => return self.debug_rows(),
             "perf" => return crate::perf::report(),
             // The light theme, which has no switch in the app any more;

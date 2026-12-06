@@ -40,6 +40,13 @@ struct SearchView: View {
         // The field takes the focus when the tab opens, as iOS's own apps do.
         .searchFocused($searching)
         .onSubmit(of: .search) { recent.add(query) }
+        // The text of a `bloom://search` link.
+        .onChange(of: model.searchRequest, initial: true) {
+            if let asked = model.searchRequest {
+                query = asked
+                model.searchRequest = nil
+            }
+        }
         .onAppear {
             searching = true
             // A title index older than ten minutes loads again (the Mac's rule).
