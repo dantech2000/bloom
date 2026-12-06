@@ -344,6 +344,10 @@ impl Bloom {
         if !self.playback.status.reached_end || self.playback.status.error.is_some() || stay {
             return false;
         }
+        // The sleep timer's "End of this item": nothing follows.
+        if self.sleep_timer_ends_here(cx) {
+            return false;
+        }
         // "Are you still watching?": the next item starts paused under the
         // question (src/still_watching.rs).
         let ask = self.still_watching_asks();
