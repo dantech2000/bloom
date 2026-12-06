@@ -61,6 +61,15 @@ impl Bloom {
                     },
                 );
             }
+            // Every episode of the open season page, as its button queues
+            // them (one with no file is left out).
+            "season" => {
+                let episodes = match &self.nav.page {
+                    crate::app::Page::Detail(data) => data.episodes.clone(),
+                    _ => return "error: no season page is open".into(),
+                };
+                self.download_episodes(&episodes, cx);
+            }
             "cancel" => engine.cancel(arg),
             "resume" => engine.resume(arg),
             "remove" => engine.remove(arg),

@@ -82,6 +82,24 @@ fn select_field(
 }
 
 /// A checkbox for a yes-or-no field of the user's configuration on the server.
+impl Bloom {
+    /// The list of the Audio output select: the system's default, then
+    /// the output devices of this Mac.
+    pub(crate) fn audio_output_choices(&self) -> Vec<Choice> {
+        let current = self.config.audio_device.as_ref().map(|d| d.uid.clone());
+        let mut choices = vec![Choice::new("System default", current.is_none(), |this, cx| {
+            this.set_audio_output(None, cx)
+        })];
+        for device in crate::audio_output::devices() {
+            let on = current.as_deref() == Some(device.uid.as_str());
+            choices.push(Choice::new(device.name.clone(), on, move |this, cx| {
+                this.set_audio_output(Some(device.clone()), cx)
+            }));
+        }
+        choices
+    }
+}
+
 fn server_check(key: &'static str, default: bool, app: &Bloom, cx: &mut Context<Bloom>) -> BaseButton {
     let on = app.prefs.flag(key, default);
     checkbox(SharedString::from(format!("settings.check.{key}")), on, cx).on_click(cx.listener(
@@ -290,19 +308,7 @@ impl Bloom {
                     "settings.audio-output",
                     self.audio_output_label(),
                     "MacBook Pro Speakers (not connected)",
-                    |app| {
-                        let current = app.config.audio_device.as_ref().map(|d| d.uid.clone());
-                        let mut choices = vec![Choice::new("System default", current.is_none(), |this, cx| {
-                            this.set_audio_output(None, cx)
-                        })];
-                        for device in crate::audio_output::devices() {
-                            let on = current.as_deref() == Some(device.uid.as_str());
-                            choices.push(Choice::new(device.name.clone(), on, move |this, cx| {
-                                this.set_audio_output(Some(device.clone()), cx)
-                            }));
-                        }
-                        choices
-                    },
+                    Self::audio_output_choices,
                     cx,
                 ),
                 cx,

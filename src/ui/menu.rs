@@ -228,6 +228,16 @@ impl MenuState {
             cx.notify();
         }
     }
+    /// Opens the menu and activates its entry with this label, as a click
+    /// on the row does (the debug channel). False when no entry has it.
+    pub fn pick(&mut self, label: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.open(window, cx);
+        let Some(index) = self.items.iter().position(|item| item.label == label && item.enabled()) else {
+            return false;
+        };
+        self.activate(0, index, &ClickEvent::default(), window, cx);
+        true
+    }
     /// Closes with the focus left where it is, for a caller with no
     /// window at hand (the player's poll).
     pub fn shut(&mut self, cx: &mut Context<Self>) {

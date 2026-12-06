@@ -224,7 +224,7 @@ impl Bloom {
         let engine = engine();
         if item.kind == ItemKind::Season {
             let episodes: Vec<Item> = match &self.nav.page {
-                Page::Detail(data) => data.episodes.iter().filter(|e| e.is_playable()).cloned().collect(),
+                Page::Detail(data) => data.episodes.iter().filter(|e| e.has_file()).cloned().collect(),
                 _ => Vec::new(),
             };
             if episodes.is_empty() {
@@ -284,7 +284,7 @@ impl Bloom {
                     })),
             );
         }
-        if !item.is_playable() {
+        if !item.has_file() {
             return None;
         }
         let id = item.id.clone();
@@ -377,7 +377,7 @@ impl Bloom {
             );
             return items;
         }
-        if !item.is_playable() {
+        if !item.has_file() {
             return items;
         }
         let id = item.id.clone();

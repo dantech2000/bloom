@@ -1990,6 +1990,12 @@ impl Item {
         matches!(self.kind, ItemKind::Movie | ItemKind::Episode | ItemKind::Video | ItemKind::MusicVideo | ItemKind::Trailer)
     }
 
+    /// True for an item a download can take: playable, and with a file on
+    /// the server (a missing episode has none).
+    pub fn has_file(&self) -> bool {
+        self.is_playable() && !self.is_missing()
+    }
+
     pub fn is_series(&self) -> bool {
         self.kind == ItemKind::Series
     }
@@ -2532,6 +2538,8 @@ mod tests {
         assert_eq!(episode("Virtual", "2026-12-06T00:00:00Z").availability(day), Availability::Missing);
         assert_eq!(episode("Virtual", "2026-12-07T00:00:00Z").availability(day), Availability::Unaired);
         assert_eq!(episode("Virtual", "").availability(day), Availability::Missing);
+        // A download takes only an episode with a file.
+        assert!(!episode("Virtual", "").has_file() && episode("FileSystem", "").has_file());
         assert_eq!(episode("Virtual", "").user_data.likes, Some(false));
         let plain: Item = serde_json::from_value(serde_json::json!({ "Id": "e" })).unwrap();
         assert_eq!((plain.availability(day), plain.user_data.likes), (Availability::Here, None));
