@@ -8,7 +8,12 @@ use super::*;
 /// `source_id` is the version to download; its source goes first in the
 /// item's list, so that what reads the first source (the size, the file
 /// name, the tracks of the offline item) reads the file in the folder.
-pub(super) fn fetch_meta(client: &Client, item_id: &str, server_id: &str, source_id: Option<&str>) -> Result<Value> {
+///
+/// With `quality` (bits per second) and a file over it, the folder is of
+/// a smaller copy: `Copy.Bitrate` says so, and `File` is its name. A file
+/// at or under the size, and a user the server lets convert no picture,
+/// get the file as it is.
+pub(super) fn fetch_meta(client: &Client, item_id: &str, server_id: &str, source_id: Option<&str>, quality: Option<u64>) -> Result<Value> {
     let mut item = client.item_json(item_id)?;
     put_source_first(&mut item, item_id, source_id);
     // Intro and credits ranges; optional.
@@ -18,15 +23,31 @@ pub(super) fn fetch_meta(client: &Client, item_id: &str, server_id: &str, source
         .and_then(|page| page.get("Items").cloned())
         .unwrap_or(Value::Array(Vec::new()));
     let source = item["MediaSources"].get(0).cloned().unwrap_or(Value::Null);
-    Ok(serde_json::json!({
+    let streams: Vec<crate::jellyfin::MediaStream> =
+        serde_json::from_value(source["MediaStreams"].clone()).unwrap_or_default();
+    let codec = streams
+        .iter()
+        .find(|stream| stream.kind == crate::jellyfin::StreamKind::Video)
+        .and_then(|stream| stream.codec.as_deref());
+    let copy = quality
+        .filter(|bitrate| crate::download_quality::is_smaller(*bitrate, source["Bitrate"].as_u64(), codec))
+        .filter(|_| client.may_convert_video());
+    let mut meta = serde_json::json!({
         "ServerId": server_id,
         "ItemId": item_id,
-        "File": media_file_name(&source),
+        "File": if copy.is_some() { COPY_FILE.to_string() } else { media_file_name(&source) },
         "SourceId": source_id,
         "Item": item,
         "Segments": segments,
-    }))
+    });
+    if let Some(bitrate) = copy {
+        meta["Copy"] = serde_json::json!({ "Bitrate": bitrate });
+    }
+    Ok(meta)
 }
+
+/// The name of a smaller copy: a transport stream.
+pub(super) const COPY_FILE: &str = "video.ts";
 
 /// Moves the source of the version to download to the front of the
 /// item's `MediaSources`: the wanted one, else the item's own file (what

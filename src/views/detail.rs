@@ -1465,6 +1465,16 @@ impl Bloom {
         if !more.is_empty() {
             more.push(MenuItem::separator());
         }
+        // The sizes a download of this film can have.
+        let version = match &self.nav.page {
+            Page::Detail(data) if data.item.id == item.id => data.version.clone(),
+            _ => None,
+        };
+        let sizes = self.download_as_items(&item, version.as_deref(), cx);
+        if !sizes.is_empty() {
+            more.push(MenuItem::submenu("detail.download-as", "Download as", sizes).icon(LucideIcon::Download));
+            more.push(MenuItem::separator());
+        }
         // A `bloom://` link to this page, for a note or a shortcut.
         if let Some(server) = self.session.as_ref().map(|s| s.server_id.clone()) {
             let url = bloom_core::link::item_url(&item.id, &server);

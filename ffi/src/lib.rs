@@ -736,19 +736,6 @@ fn download_source<'a>(item: &'a bloom_core::jellyfin::Item, wanted: Option<&str
     (source, source.and_then(|s| s.bitrate), codec)
 }
 
-/// False when the server's policy keeps the user from a conversion of the
-/// picture. The server then answers a request for a smaller copy with the
-/// file as it is, in a transport stream (measured on 12.4: 6.9 MB where
-/// 2 MB were asked for), so the app offers and asks for the file alone.
-/// With no answer the user may: the server has the last word.
-fn may_convert(client: &bloom_core::jellyfin::Client) -> bool {
-    client
-        .get::<serde_json::Value>("/Users/Me", &[])
-        .ok()
-        .and_then(|me| me["Policy"]["EnableVideoPlaybackTranscoding"].as_bool())
-        .unwrap_or(true)
-}
-
 /// The timeline of an item (as the Mac reads it, `timeline_info`): its
 /// chapters, its preview frames, and the tracks the user's settings pick,
 /// counted as mpv counts them.
@@ -1197,7 +1184,7 @@ impl Server {
             let file_id = source.map_or(item.id.as_str(), |s| if s.id.is_empty() { item.id.as_str() } else { s.id.as_str() });
             let runtime_secs = item.run_time_ticks.map(|ticks| ticks as f64 / 10_000_000.);
             let smaller = max_bitrate.filter(|bitrate| quality::is_smaller(*bitrate, source_bitrate, codec));
-            if let Some(bitrate) = smaller.filter(|_| may_convert(&client)) {
+            if let Some(bitrate) = smaller.filter(|_| client.may_convert_video()) {
                 let play_session_id = uuid_v4();
                 let tracks = quality::Tracks { audio: audio_index, subtitle: subtitle_index };
                 let query = quality::stream_query(file_id, &client.device_id, &play_session_id, bitrate, tracks);
@@ -1246,7 +1233,7 @@ impl Server {
             let (source, bitrate, codec) = download_source(&item, media_source_id.as_deref());
             let size = source.and_then(|s| s.size);
             let mut choices = bloom_core::download_quality::choices(bitrate, codec, item.runtime_secs(), size);
-            if choices.len() > 1 && !may_convert(&client) {
+            if choices.len() > 1 && !client.may_convert_video() {
                 choices.truncate(1);
             }
             Ok(choices

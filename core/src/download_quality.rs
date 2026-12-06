@@ -63,6 +63,16 @@ pub fn choices(source_bitrate: Option<u64>, video_codec: Option<&str>, secs: Opt
     std::iter::once(original).chain(smaller).collect()
 }
 
+/// An id for one request of a copy: the server ends its conversion by it.
+pub fn play_session_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    format!("{:024x}{:08x}", nanos & 0xFFFF_FFFF_FFFF_FFFF_FFFF_FFFF, COUNT.fetch_add(1, Ordering::Relaxed) as u32)
+}
+
 /// The most lines of the picture for a bitrate, as the ladder pairs them.
 fn max_height(bitrate: u64) -> u32 {
     let name = bitrate::LADDER

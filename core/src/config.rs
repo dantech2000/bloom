@@ -122,6 +122,10 @@ pub struct Config {
     /// Downloads that run at the same time: 1 or 2.
     #[serde(default)]
     pub download_parallel: Option<u8>,
+    /// The size of a download, in bits per second: the server makes a
+    /// smaller copy of a bigger file. None is the file as it is.
+    #[serde(default)]
+    pub download_quality: Option<u64>,
     /// The certificate each cast device showed at its first connection,
     /// by the id of the device, in base64: a later connection takes that
     /// one only (`chromecast::session`). A device the app never connected

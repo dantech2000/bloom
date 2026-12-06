@@ -34,13 +34,15 @@ impl Bloom {
                     .iter()
                     .map(|e| {
                         format!(
-                            "{} | {} | {:?} | {}/{} | {}/s{}",
+                            "{} | {} | {:?} | {}/{} | {}/s | {} size={:?}{}",
                             e.item_id,
                             e.title(),
                             e.state,
                             e.done,
                             e.total.map_or("?".to_string(), |t| t.to_string()),
                             format_bytes(e.speed as u64),
+                            e.file.as_deref().unwrap_or("-"),
+                            e.quality,
                             e.error.as_deref().map(|err| format!(" | {err}")).unwrap_or_default(),
                         )
                     })
@@ -60,6 +62,40 @@ impl Bloom {
                         Err(err) => log::warn!("debug downloads add: {err:#}"),
                     },
                 );
+            }
+            // `size <bits per second|0>`: the Size of Settings › Downloads,
+            // as a choice in its list sets it. An `add` after it takes it.
+            "size" => match arg.parse::<u64>() {
+                Ok(bitrate) => {
+                    self.set_download_quality(Some(bitrate), cx);
+                    return format!("size={:?}", self.config.download_quality);
+                }
+                Err(_) => return "error: usage: downloads size <bits per second, 0 for the file as it is>".into(),
+            },
+            // `as <n>`: the nth entry of "Download as" of the open page.
+            "as" => {
+                let item = match &self.nav.page {
+                    crate::app::Page::Detail(data) => data.item.clone(),
+                    _ => return "error: no detail page is open".into(),
+                };
+                let labels: Vec<String> = bloom_core::download_quality::choices(
+                    item.media_sources.first().and_then(|s| s.bitrate),
+                    None,
+                    item.runtime_secs(),
+                    item.media_sources.first().and_then(|s| s.size),
+                )
+                .into_iter()
+                .map(|choice| format!("{}={:?}", choice.label, choice.bytes))
+                .collect();
+                let entries = self.download_as_items(&item, None, cx).len();
+                let Ok(at) = arg.parse::<usize>() else {
+                    return format!("entries={entries} sizes=[{}]", labels.join(", "));
+                };
+                let choice = bloom_core::download_quality::choices(item.media_sources.first().and_then(|s| s.bitrate), None, None, None);
+                match choice.get(at).filter(|_| at < entries) {
+                    Some(choice) => self.download_sized(&item, None, choice.bitrate, cx),
+                    None => return format!("error: no entry {at} of {entries}"),
+                }
             }
             // Every episode of the open season page, as its button queues
             // them (one with no file is left out).

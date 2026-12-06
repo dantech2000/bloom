@@ -215,14 +215,14 @@ fn serve(
     }
 }
 
-fn temp_dir(name: &str) -> PathBuf {
+pub(super) fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bloom-downloads-test-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
 }
 
-fn options() -> Options {
+pub(super) fn options() -> Options {
     Options {
         artwork: Artwork::default(),
         parallel: 1,
@@ -256,11 +256,16 @@ fn engine(mock: &Mock, dir: PathBuf, options: Options) -> Engine {
 /// as after a restart. The lock goes with that engine, once its
 /// scheduler let go of it (within its wait of half a second).
 fn reopen(mock: &Mock, dir: PathBuf, options: Options) -> Engine {
+    open_for(mock.client(), dir, options)
+}
+
+/// The same for the client of any test server.
+pub(super) fn open_for(client: Client, dir: PathBuf, options: Options) -> Engine {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let engine = Engine::open(dir.clone(), options.clone());
         if engine.owns_storage() {
-            engine.set_client(Some(mock.client()), "server1");
+            engine.set_client(Some(client), "server1");
             return engine;
         }
         assert!(Instant::now() < deadline, "the folder stays locked");
@@ -301,14 +306,19 @@ fn wait_saved(engine: &Engine) {
 }
 
 fn wait_gone(path: &Path) {
+    wait_for(&format!("{} to go", path.display()), || !path.exists());
+}
+
+/// Waits until `ready` says yes.
+pub(super) fn wait_for(what: &str, ready: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while path.exists() {
-        assert!(Instant::now() < deadline, "{} is still there", path.display());
+    while !ready() {
+        assert!(Instant::now() < deadline, "waited for {what}");
         thread::sleep(Duration::from_millis(10));
     }
 }
 
-fn wait_state(engine: &Engine, id: &str, state: EntryState) -> Entry {
+pub(super) fn wait_state(engine: &Engine, id: &str, state: EntryState) -> Entry {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         // The entry of the session's server, or else (after a switch
