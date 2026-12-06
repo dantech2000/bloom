@@ -475,6 +475,12 @@ pub(super) fn run(shared: Arc<Shared>, rx: &mpsc::Receiver<Cmd>, tx: mpsc::Sende
                     if text.contains("Token=") || text.to_ascii_lowercase().contains("apikey=") {
                         continue;
                     }
+                    // A stream opened ahead that was dropped (`Cmd::Prefetch`):
+                    // FFmpeg reports the cancelled read as an error.
+                    if text.ends_with("Immediate exit requested") {
+                        log::debug!("mpv [{prefix}] {text}");
+                        continue;
+                    }
                     if level == "error" || level == "fatal" {
                         log::warn!("mpv [{prefix}] {text}");
                     } else {
