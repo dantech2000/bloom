@@ -180,11 +180,11 @@ impl Client {
 
     /// POST with a JSON body; the answer as it is.
     fn post_response<B: Serialize>(&self, path: &str, body: &B) -> Result<Answer> {
-        with_language(self.agent.post(&self.url(path, &[])))
+        let answer = with_language(self.agent.post(&self.url(path, &[])).config().http_status_as_error(false).build())
             .header("Authorization", self.auth_header())
             .header("Accept", "application/json")
-            .send_json(body)
-            .map_err(|e| map_err(e, path))
+            .send_json(body);
+        checked(answer, path)
     }
 
     pub fn post<B: Serialize>(&self, path: &str, body: &B) -> Result<ureq::Body> {
@@ -202,14 +202,20 @@ impl Client {
         let url = self.url(path, query);
         let (auth, json) = (self.auth_header(), "application/json");
         let answer = match method {
-            Method::Get => with_language(self.agent.get(&url)).header("Authorization", auth).header("Accept", json).call(),
-            Method::Post => with_language(self.agent.post(&url)).header("Authorization", auth).header("Accept", json).send_empty(),
-            Method::Delete => with_language(self.agent.delete(&url).force_send_body())
+            Method::Get => with_language(self.agent.get(&url).config().http_status_as_error(false).build())
+                .header("Authorization", auth)
+                .header("Accept", json)
+                .call(),
+            Method::Post => with_language(self.agent.post(&url).config().http_status_as_error(false).build())
+                .header("Authorization", auth)
+                .header("Accept", json)
+                .send_empty(),
+            Method::Delete => with_language(self.agent.delete(&url).force_send_body().config().http_status_as_error(false).build())
                 .header("Authorization", auth)
                 .header("Accept", json)
                 .send_empty(),
         };
-        answer.map_err(|e| map_err(e, path))
+        checked(answer, path)
     }
 
     /// Request with no body that decodes a JSON response.
@@ -737,6 +743,36 @@ impl Client {
         )
     }
 
+    /// The user's own rating of an item: liked, not liked, or none.
+    pub fn set_rating(&self, item_id: &str, likes: Option<bool>) -> Result<UserData> {
+        let mut query = vec![("userId", self.user()?.to_string())];
+        let method = match likes {
+            Some(likes) => {
+                query.push(("likes", likes.to_string()));
+                Method::Post
+            }
+            None => Method::Delete,
+        };
+        self.send(method, &format!("/UserItems/{item_id}/Rating"), &query)
+    }
+
+    /// The extras of a film or a show: the special features the server
+    /// found next to it (behind the scenes, deleted scenes, interviews)
+    /// and its trailer files. Not the trailers of the web
+    /// (`Item::remote_trailers`).
+    pub fn extras(&self, item_id: &str) -> Result<Vec<Item>> {
+        let user = [("userId", self.user()?.to_string())];
+        let (features, trailers) = std::thread::scope(|scope| {
+            let trailers = scope.spawn(|| self.get::<Vec<Item>>(&format!("/Items/{item_id}/LocalTrailers"), &user));
+            let features = self.get::<Vec<Item>>(&format!("/Items/{item_id}/SpecialFeatures"), &user);
+            (features, trailers.join())
+        });
+        let mut extras = features?;
+        // The trailer files are optional: the features show without them.
+        extras.extend(trailers.ok().and_then(Result::ok).unwrap_or_default());
+        Ok(extras)
+    }
+
     // ----- Media URLs -------------------------------------------------------
     // Each is in `urls`, for a caller with the address of a server and no
     // client; these give it the address of this one.
@@ -1108,6 +1144,25 @@ impl std::error::Error for RequestError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source.as_deref().map(|e| e as &(dyn std::error::Error + 'static))
     }
+}
+
+/// The answer of a request that was sent with its error statuses as
+/// answers: a 4xx or a 5xx becomes the error it was before, and its
+/// verdict reads what a 503 says about the next try (`Retry-After`, the
+/// text of a server that starts), which the error of the HTTP client
+/// alone does not carry.
+fn checked(answer: Result<Answer, ureq::Error>, path: &str) -> Result<Answer> {
+    let mut answer = answer.map_err(|e| map_err(e, path))?;
+    let code = answer.status().as_u16();
+    if code < 400 {
+        return Ok(answer);
+    }
+    let verdict = crate::connection::classify_response(&mut answer);
+    let text = match code {
+        401 => format!("unauthorized (401) at {path}"),
+        code => format!("HTTP {code} at {path}"),
+    };
+    Err(RequestError::from_ureq(verdict, text, ureq::Error::StatusCode(code)).into())
 }
 
 fn map_err(err: ureq::Error, path: &str) -> anyhow::Error {
@@ -1606,8 +1661,22 @@ pub struct Item {
     pub end_date: Option<String>,
     /// When the film came out or the episode airs ("2026-11-25T00:00:00Z").
     pub premiere_date: Option<String>,
+    /// "Virtual" for an episode the server knows of and has no file for.
+    pub location_type: Option<String>,
+    /// What an extra is: "BehindTheScenes", "DeletedScene", "Trailer".
+    pub extra_type: Option<String>,
     #[serde(default)]
     pub user_data: UserData,
+}
+
+/// Whether the server has the file of an episode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Availability {
+    Here,
+    /// Aired, and the server has no file.
+    Missing,
+    /// Airs on a later day; the server has no file yet.
+    Unaired,
 }
 
 /// What a marked range is (the server's `MediaSegmentType`).
@@ -1909,17 +1978,68 @@ pub struct UserData {
     pub playback_position_ticks: i64,
     pub played: bool,
     pub is_favorite: bool,
+    /// The user's own rating: liked, not liked, or none.
+    pub likes: Option<bool>,
     pub unplayed_item_count: Option<i32>,
     pub played_percentage: Option<f32>,
 }
 
 impl Item {
     pub fn is_playable(&self) -> bool {
-        matches!(self.kind, ItemKind::Movie | ItemKind::Episode | ItemKind::Video | ItemKind::MusicVideo)
+        // A trailer here is a file next to the film (`Client::extras`).
+        matches!(self.kind, ItemKind::Movie | ItemKind::Episode | ItemKind::Video | ItemKind::MusicVideo | ItemKind::Trailer)
     }
 
     pub fn is_series(&self) -> bool {
         self.kind == ItemKind::Series
+    }
+
+    /// The server has no file for the item (an episode it lists from the
+    /// metadata of the show, when the user asked for missing episodes).
+    pub fn is_missing(&self) -> bool {
+        self.location_type.as_deref() == Some("Virtual")
+    }
+
+    /// Whether the file is here; `today` is the day as "2026-12-06". An
+    /// episode with no file and no date counts as missing.
+    pub fn availability(&self, today: &str) -> Availability {
+        if !self.is_missing() {
+            return Availability::Here;
+        }
+        match self.premiere_date.as_deref().and_then(|date| date.get(..10)) {
+            Some(day) if day > today => Availability::Unaired,
+            _ => Availability::Missing,
+        }
+    }
+
+    /// "Missing", or "Airs 25 Dec 2026" for an episode not aired yet;
+    /// none for an item with a file.
+    pub fn availability_label(&self, today: &str) -> Option<String> {
+        match self.availability(today) {
+            Availability::Here => None,
+            Availability::Missing => Some("Missing".to_string()),
+            Availability::Unaired => Some(match self.premiere_label() {
+                Some(day) => format!("Airs {day}"),
+                None => "Not aired yet".to_string(),
+            }),
+        }
+    }
+
+    /// What an extra is, in words: "Behind the scenes" for
+    /// "BehindTheScenes". None for an item that is no extra, or one the
+    /// server could not name.
+    pub fn extra_label(&self) -> Option<String> {
+        let kind = self.extra_type.as_deref().filter(|kind| !kind.is_empty() && *kind != "Unknown")?;
+        let mut label = String::with_capacity(kind.len() + 4);
+        for (n, letter) in kind.chars().enumerate() {
+            if letter.is_uppercase() && n > 0 {
+                label.push(' ');
+                label.extend(letter.to_lowercase());
+            } else {
+                label.push(letter);
+            }
+        }
+        Some(label)
     }
 
     pub fn runtime_secs(&self) -> Option<i64> {
@@ -2334,7 +2454,9 @@ impl Client {
                 ("fields", ITEM_FIELDS.to_string()),
             ],
         )?;
-        episodes.retain(|item| item.id != episode_id);
+        // An episode with no file cannot play (the server lists those
+        // for a user who asked for missing episodes).
+        episodes.retain(|item| item.id != episode_id && !item.is_missing());
         Ok(episodes)
     }
 
@@ -2357,11 +2479,19 @@ impl Client {
             episodes.insert(0, next);
             return Ok(episodes);
         }
-        self.item_list(
+        let mut episodes = self.item_list(
             &format!("/Shows/{series_id}/Episodes"),
             &[("limit", "50".to_string()), ("fields", ITEM_FIELDS.to_string())],
-        )
+        )?;
+        episodes.retain(|item| !item.is_missing());
+        Ok(episodes)
     }
+}
+
+/// Today as the server writes a day: "2026-12-06" (for
+/// [`Item::availability`]).
+pub fn today() -> String {
+    jiff::Zoned::now().date().to_string()
 }
 
 /// `BLOOM_NO_REPORT` keeps playback from the server's records, so a test
@@ -2384,6 +2514,40 @@ fn log_unsent(kind: &str, p: &Progress) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An episode the server lists with no file is missing, or not aired
+    /// yet when its day is after today; the user's own rating is read.
+    #[test]
+    fn an_episode_with_no_file_is_missing_or_not_aired_yet() {
+        let episode = |location: &str, date: &str| -> Item {
+            serde_json::from_value(serde_json::json!({
+                "Id": "e", "Type": "Episode", "LocationType": location, "PremiereDate": date,
+                "UserData": { "Likes": false }
+            }))
+            .unwrap()
+        };
+        let day = "2026-12-06";
+        assert_eq!(episode("FileSystem", "2026-12-20T00:00:00Z").availability(day), Availability::Here);
+        assert_eq!(episode("Virtual", "2026-12-05T00:00:00Z").availability(day), Availability::Missing);
+        assert_eq!(episode("Virtual", "2026-12-06T00:00:00Z").availability(day), Availability::Missing);
+        assert_eq!(episode("Virtual", "2026-12-07T00:00:00Z").availability(day), Availability::Unaired);
+        assert_eq!(episode("Virtual", "").availability(day), Availability::Missing);
+        assert_eq!(episode("Virtual", "").user_data.likes, Some(false));
+        let plain: Item = serde_json::from_value(serde_json::json!({ "Id": "e" })).unwrap();
+        assert_eq!((plain.availability(day), plain.user_data.likes), (Availability::Here, None));
+        assert_eq!(today().len(), 10);
+    }
+
+    #[test]
+    fn an_extra_is_named_in_words() {
+        let extra = |kind: Option<&str>| Item { extra_type: kind.map(str::to_string), ..Default::default() };
+        assert_eq!(extra(Some("BehindTheScenes")).extra_label().as_deref(), Some("Behind the scenes"));
+        assert_eq!(extra(Some("DeletedScene")).extra_label().as_deref(), Some("Deleted scene"));
+        assert_eq!(extra(Some("Trailer")).extra_label().as_deref(), Some("Trailer"));
+        assert_eq!(extra(Some("Unknown")).extra_label(), None);
+        assert_eq!(extra(None).extra_label(), None);
+    }
+
 
     #[test]
     fn a_kind_keeps_the_name_of_the_server() {
@@ -2441,6 +2605,37 @@ mod tests {
         fn requests(&self) -> usize {
             self.requests.load(Ordering::SeqCst)
         }
+    }
+
+    /// A 503 says when to try again, or that the server starts; the
+    /// status and the text of the error are as before. The probe of the
+    /// offline state reads the same.
+    #[test]
+    fn a_503_carries_what_it_says_about_the_next_try() {
+        use crate::connection::{Verdict, Why, classify, probe};
+        let failed = |sender: &Sender| sender.client().get::<serde_json::Value>("/Items", &[]).unwrap_err();
+        let later = Sender::start("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "");
+        let err = failed(&later);
+        assert_eq!(classify(&err), Verdict::Unreachable(Why::Later { secs: 7 }));
+        assert_eq!((status_of(&err), err.to_string().as_str()), (Some(503), "HTTP 503 at /Items"));
+        assert_eq!(probe(&format!("http://127.0.0.1:{}", later.port), ""), Err(Why::Later { secs: 7 }));
+        // Jellyfin 12.4 while it starts (measured 2026-12-06).
+        let starting = Sender::start(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n",
+            "Jellyfin Server is loading. Please try again shortly.",
+        );
+        assert_eq!(classify(&failed(&starting)), Verdict::Unreachable(Why::Starting));
+        assert_eq!(probe(&format!("http://127.0.0.1:{}", starting.port), ""), Err(Why::Starting));
+        let post = starting.client().post_json::<_, serde_json::Value>("/Items", &serde_json::json!({})).unwrap_err();
+        assert_eq!(classify(&post), Verdict::Unreachable(Why::Starting));
+        // The other statuses are what they were.
+        let gone = Sender::start("HTTP/1.1 404 Not Found\r\nRetry-After: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "");
+        let err = failed(&gone);
+        assert_eq!((classify(&err), status_of(&err), err.to_string().as_str()), (Verdict::Answered, Some(404), "HTTP 404 at /Items"));
+        assert_eq!(probe(&format!("http://127.0.0.1:{}", gone.port), ""), Ok(()));
+        let denied = Sender::start("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "");
+        let err = failed(&denied);
+        assert_eq!((classify(&err), err.to_string().as_str()), (Verdict::Unauthorized, "unauthorized (401) at /Items"));
     }
 
     /// An answer of more than the 10 MB the HTTP client reads by itself:

@@ -28,6 +28,8 @@ struct DetailView: View {
     @State private var versions: [MediaVersion] = []
     @State private var version: String?
     @State private var audio: Int64?
+    /// The sizes a download of this item can have ("Download as" in More).
+    @State private var sizes: [DownloadChoice] = []
     @State private var subtitle: Int64?
     /// The show and the season of an episode or a season page, for the
     /// links in its title (the Mac's series and season links).
@@ -113,6 +115,7 @@ struct DetailView: View {
                     CastRow(cast: detail.cast)
                     // The collections that hold this title (Jellyfin 12.0);
                     // no row when there are none.
+                    ExtrasShelf(extras: detail.extras)
                     PosterRow(title: "Included In", items: detail.collections)
                     PosterRow(title: "More Like This", items: HiddenTitles.shared.visible(detail.similar, on: .library))
                 }
@@ -246,7 +249,7 @@ struct DetailView: View {
             Button("Download \(name)", systemImage: "arrow.down.circle") {
                 Task {
                     guard let server = model.server else { return }
-                    let wanted = list.filter { $0.playable && Downloads.shared.entry($0.id) == nil }
+                    let wanted = list.filter { $0.playable && $0.absent == nil && Downloads.shared.entry($0.id) == nil }
                     // One toast for the lot (the Mac's rule), not one per episode.
                     model.say(wanted.isEmpty ? "Every episode is downloaded already" : "Downloading \(wanted.count) episodes")
                     var failed = 0
@@ -306,9 +309,9 @@ struct DetailView: View {
                            symbol: shown.favorite ? "heart.fill" : "heart") {
                         Task { await model.toggleFavorite(shown); await load() }
                     }
-                    if shown.playable, model.prefs.canDownload {
+                    if shown.playable, shown.absent == nil, model.prefs.canDownload {
                         captioned(downloadWord) {
-                            DownloadButton(item: shown, disc: true, version: version).buttonStyle(DiscButtonStyle())
+                            DownloadButton(item: shown, disc: true, version: version, audio: audio, subtitle: subtitle).buttonStyle(DiscButtonStyle())
                         }
                     }
                     captioned("More") { more }
@@ -360,11 +363,39 @@ struct DetailView: View {
         return "\(left) left"
     }
 
+    /// One choice of the rating: an entry of the menu, its symbol filled
+    /// when it is the choice made (one ink; a toggle of a menu takes the
+    /// tint).
+    private func rating(_ word: String, symbol: String, likes: Bool) -> some View {
+        let chosen = shown.likes == likes
+        return Button(word, systemImage: chosen ? symbol + ".fill" : symbol) {
+            Task { await model.rate(shown, likes: likes); await load() }
+        }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+
     /// The rest, as on the Mac's More menu.
     private var more: some View {
         Menu {
             if let trailer = shown.trailer, let url = URL(string: trailer) {
                 Button("Watch the trailer", systemImage: "film") { openURL(url) }
+            }
+            // The user's own rating; the choice made again takes it away.
+            Section {
+                rating("I like this", symbol: "hand.thumbsup", likes: true)
+                rating("Not for me", symbol: "hand.thumbsdown", likes: false)
+            }
+            // The size of this one download; a tap on Download takes the
+            // size of Settings › Downloads.
+            if sizes.count > 1, shown.absent == nil, model.prefs.canDownload, Downloads.shared.entry(shown.id) == nil {
+                Menu("Download as", systemImage: "arrow.down.circle") {
+                    ForEach(sizes, id: \.label) { size in
+                        Button(DownloadAction.name(size)) {
+                            DownloadAction.start(shown, model: model, version: version, quality: size.bitrate.map { Int64(clamping: $0) } ?? 0,
+                                                 audio: audio, subtitle: subtitle)
+                        }
+                    }
+                }
             }
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
             if let web = shown.webUrl, let url = URL(string: web) {
@@ -404,13 +435,15 @@ struct DetailView: View {
     private var playTarget: MediaItem? {
         if shown.kind == .season, let list = detail?.episodes, !list.isEmpty {
             // The one begun, else the first not watched, else the first.
+            // Of the episodes with a file.
+            let list = list.filter { $0.absent == nil }
             return list.first { $0.resumeSecs > 0 } ?? list.first { !$0.played } ?? list.first
         }
         if shown.isSeries {
             let next = detail?.nextUp.flatMap { HiddenTitles.shared.isHidden($0, on: .nextUp) ? nil : $0 }
-            return next ?? episodes.first
+            return next ?? episodes.first { $0.absent == nil }
         }
-        return shown.playable ? shown : nil
+        return shown.playable && shown.absent == nil ? shown : nil
     }
 
     private func playLabel(_ target: MediaItem) -> String {
@@ -446,6 +479,9 @@ struct DetailView: View {
                 // Every version comes with its file; the item's own shows first.
                 versions = (try? await server.mediaVersions(itemId: item.id)) ?? []
                 file = (versions.first(where: \.isDefault) ?? versions.first)?.file
+                if model.prefs.canDownload {
+                    sizes = (try? await server.downloadChoices(itemId: item.id, mediaSourceId: version)) ?? []
+                }
                 if file == nil { streams = (try? await server.streams(itemId: item.id)) ?? [] }
             }
             if model.enhanced?.bookmarks == true, detail.item.playable {
@@ -762,6 +798,45 @@ struct EpisodeShelf: View {
     }
 }
 
+/// The special features and the trailer files of a film or a show, each
+/// with what it is ("Deleted scene"). A tap opens its page; no row when
+/// there are none.
+struct ExtrasShelf: View {
+    let extras: [MediaItem]
+
+    var body: some View {
+        if !extras.isEmpty {
+            VStack(alignment: .leading, spacing: Metrics.shelfSpacing) {
+                Text("Extras").font(.title3.weight(.semibold)).padding(.horizontal, Metrics.gutter)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: Metrics.cardSpacing) {
+                        ForEach(extras, id: \.id) { extra in
+                            CardLink(item: extra) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Picture(url: extra.still ?? extra.wide ?? extra.backdrop, symbol: "film")
+                                        .aspectRatio(16 / 9, contentMode: .fit)
+                                        .overlay(alignment: .bottom) { ProgressLine(progress: extra.progress) }
+                                    Text(extra.name).font(.footnote.weight(.medium)).lineLimit(1)
+                                    Text(extra.extra ?? Words.runtime(extra.runtimeSecs) ?? " ")
+                                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
+                                .accessibilityElement(children: .combine)
+                            }
+                            .containerRelativeFrame(.horizontal) { width, _ in width < 600 ? width * 0.6 : Metrics.cardWidth(width, minimum: 280) }
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.horizontal, Metrics.gutter, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollIndicators(.hidden)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("detail.extras")
+        }
+    }
+}
+
 /// One episode in a row: its still, its number and name; the episode of
 /// the page has a light ring and says so.
 struct EpisodeCard: View {
@@ -781,7 +856,7 @@ struct EpisodeCard: View {
                 }
             Text([episode.episodeCode, episode.name].compactMap { $0 }.joined(separator: " · "))
                 .font(.footnote.weight(.medium)).lineLimit(1)
-            Text(current ? "This episode" : Words.runtime(episode.runtimeSecs) ?? " ")
+            Text(current ? "This episode" : episode.absent ?? Words.runtime(episode.runtimeSecs) ?? " ")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
         }
         .accessibilityElement(children: .combine)
@@ -794,14 +869,20 @@ struct EpisodeRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Picture(url: episode.still ?? episode.wide ?? episode.backdrop, corner: 10, symbol: "play.rectangle")
+            Picture(url: episode.still ?? episode.wide ?? episode.backdrop, corner: 10, symbol: episode.absent == nil ? "play.rectangle" : "tv")
                 .frame(width: 150, height: 84)
+                .opacity(episode.absent == nil ? 1 : 0.45)
                 .overlay(alignment: .bottom) { ProgressLine(progress: episode.progress) }
-                .overlay(alignment: .topTrailing) { Badge(item: episode) }
+                .overlay(alignment: .topTrailing) { if episode.absent == nil { Badge(item: episode) } }
             VStack(alignment: .leading, spacing: 4) {
                 Text([episode.episodeCode, episode.name].compactMap { $0 }.joined(separator: " · "))
                     .font(.subheadline.weight(.medium)).lineLimit(2)
-                if let runtime = Words.runtime(episode.runtimeSecs) {
+                    .foregroundStyle(episode.absent == nil ? .primary : .secondary)
+                // An episode with no file: "Missing", or the day it airs.
+                if let absent = episode.absent {
+                    Text(absent).font(.caption).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("episode.absent")
+                } else if let runtime = Words.runtime(episode.runtimeSecs) {
                     Text(runtime).font(.caption).foregroundStyle(.secondary)
                 }
                 if let overview = episode.overview {

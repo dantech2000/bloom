@@ -25,6 +25,8 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .bloomTheme()
         .task { await model.start() }
+        // A `bloom://` link, also the one that started the app.
+        .onOpenURL { model.open(url: $0) }
         // One sheet at a time, as the Mac has one popup at a time. A
         // presentation does not take the tint of the page under it.
         .sheet(item: sheet) { sheet in
@@ -84,7 +86,8 @@ struct RootView: View {
     private var tabs: some View {
         TabView(selection: $model.tab) {
             Tab("Home", systemImage: "house", value: AppTab.home) {
-                NavigationStack {
+                // The path is the model's, so a link can push a page.
+                NavigationStack(path: $model.homePath) {
                     // Offline, Home is the offline page.
                     if model.offline { OfflineHome() } else { HomeView() }
                 }
@@ -255,8 +258,9 @@ struct OfflinePage: View {
         .background(Color.page)
         .task {
             // The countdown; each failed try doubles the wait, to a minute.
+            // A server that starts, or that named a time, is asked then.
             while !Task.isCancelled {
-                left = wait
+                left = model.askedWait ?? wait
                 while left > 0, !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
                     left -= 1

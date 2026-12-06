@@ -248,6 +248,8 @@ pub struct PlayerUi {
     /// choices: a wait for a choice that was replaced does nothing.
     pub(crate) sleep: bloom_core::sleep_timer::Timer,
     pub(crate) sleep_count: u64,
+    /// The id of the item made ready ahead of its load (`ahead_tick`).
+    pub(crate) ahead: Option<String>,
 }
 
 /// The page on show, the pages Back and Forward return to, and the scroll places.
@@ -321,6 +323,8 @@ pub struct Bloom {
     pub(crate) config: Config,
     pub(crate) screen: Screen,
     pub(crate) session: Option<Session>,
+    /// A link of the system that came before the sign-in (`src/link.rs`).
+    pub(crate) pending_link: Option<bloom_core::link::Link>,
     pub(crate) toasts: Entity<ToastState>,
     pub(crate) player: Player,
     /// The display-sleep assertion while a video plays (src/awake.rs).
@@ -640,6 +644,7 @@ impl Bloom {
             config,
             screen: Screen::Connect,
             session: None,
+            pending_link: None,
             toasts,
             player,
             awake: Default::default(),
@@ -721,6 +726,7 @@ impl Bloom {
                 still: Default::default(),
                 sleep: Default::default(),
                 sleep_count: 0,
+                ahead: None,
             },
             nav: Navigation {
                 page: Page::Home(HomeData::default()),
@@ -890,6 +896,7 @@ impl Render for Bloom {
         self.prepare_metadata(window, cx);
         self.prepare_lists(window, cx);
         self.prepare_cast(window, cx);
+        self.prepare_link(window, cx);
         let theme = UiTheme::read(cx).clone();
         let content = match self.screen {
             Screen::Connect => self.render_connect(window, cx).into_any_element(),

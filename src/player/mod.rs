@@ -335,6 +335,8 @@ enum Cmd {
     FetchSubtitle(SubtitleFile),
     /// Reads an mpv property on the worker (`dev/jctl mpv <name>`, tests).
     Probe(String, mpsc::Sender<String>),
+    /// Opens a stream ahead of its load, or drops the one opened (none).
+    Prefetch(Option<String>),
 }
 
 /// The track choices that go with a load; `Some(None)` turns a kind off.
@@ -433,6 +435,23 @@ pub struct Published {
     pub frame: Option<VideoFrame>,
 }
 
+/// The steps of a load, in milliseconds since the app asked for it: the
+/// server named the stream, mpv opened the file, the first picture came.
+/// The numbers of an episode change are measured with these.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LoadTimes {
+    begun: Option<Instant>,
+    pub resolved_ms: Option<u64>,
+    pub opened_ms: Option<u64>,
+    pub shown_ms: Option<u64>,
+}
+
+impl LoadTimes {
+    fn since(&self) -> Option<u64> {
+        self.begun.map(|begun| begun.elapsed().as_millis() as u64)
+    }
+}
+
 struct Shared {
     status: Mutex<PlayerStatus>,
     /// `Player::set_backdrop` sends a change alone.
@@ -446,6 +465,12 @@ struct Shared {
     /// Counts the loads, so a load that waited on the server does not
     /// replace a later one (see [`Player::prepare`]).
     load_gen: AtomicU64,
+    /// When the display link is to hold after the end of an item
+    /// (`worker::rest`), on the clock of `clock_ns`; 0 for not. Read and
+    /// written under the lock of `clock`.
+    rest_at_ns: AtomicU64,
+    /// How long the newest load took, step by step ([`LoadTimes`]).
+    load_times: Mutex<LoadTimes>,
     /// Wakes the worker: mpv has an event or a frame, or a command came.
     wake: (Mutex<bool>, Condvar),
     events: (
@@ -649,6 +674,8 @@ impl Default for Player {
                 target_w: AtomicU32::new(1280),
                 target_h: AtomicU32::new(720),
                 load_gen: AtomicU64::new(0),
+                rest_at_ns: AtomicU64::new(0),
+                load_times: Mutex::new(LoadTimes::default()),
                 wake: (Mutex::new(false), Condvar::new()),
                 events: async_channel::bounded(256),
                 frames: async_channel::bounded(1),
@@ -948,6 +975,7 @@ impl Player {
         // The count moves under the lock of the status, so the status is
         // always of the newest load.
         let generation = self.shared.load_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        *self.shared.load_times.lock().unwrap() = LoadTimes { begun: Some(Instant::now()), ..Default::default() };
         *status = PlayerStatus {
             state: PlayState::Starting,
             title: title.to_string(),
@@ -970,6 +998,10 @@ impl Player {
         #[cfg(test)]
         tests::hook(tests::At::Checked);
         let token = request.token;
+        {
+            let mut times = self.shared.load_times.lock().unwrap();
+            times.resolved_ms = times.since();
+        }
         let tracks = self.ensure_thread(generation);
         #[cfg(test)]
         tests::hook(tests::At::Started);
@@ -1014,6 +1046,20 @@ impl Player {
                 false
             }
         }
+    }
+
+    /// Opens the stream of the item that follows while this one plays, so
+    /// its load finds the file open and its first seconds read: mpv's
+    /// `prefetch`, a command of Bloom's own patch
+    /// (`vendor/mpv/patches/mpv/0004`). Nothing starts by itself; a load of
+    /// the same address takes what was opened. `None` drops it.
+    pub fn prefetch(&self, url: Option<&str>) {
+        self.send(Cmd::Prefetch(url.map(str::to_string)));
+    }
+
+    /// The steps of the newest load.
+    pub fn load_times(&self) -> LoadTimes {
+        *self.shared.load_times.lock().unwrap()
     }
 
     /// The value of an mpv property as the worker sees it; none without a

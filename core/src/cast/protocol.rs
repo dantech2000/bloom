@@ -193,6 +193,14 @@ pub const SUPPORTED_COMMANDS: &[&str] = &[
     "SetSubtitleStreamIndex",
     "DisplayMessage",
     "ToggleFullscreen",
+    "GoHome",
+    "GoToSettings",
+    "GoToSearch",
+    "Back",
+    "DisplayContent",
+    "ToggleOsd",
+    "ToggleStats",
+    "SetMaxStreamingBitrate",
 ];
 
 /// Body of `POST /Sessions/Capabilities/Full` (`ClientCapabilitiesDto`).
@@ -236,6 +244,18 @@ pub enum RemoteCommand {
     SetSubtitleStreamIndex(i64),
     DisplayMessage { header: String, text: String },
     ToggleFullscreen,
+    GoHome,
+    GoToSettings,
+    GoToSearch,
+    Back,
+    /// Show the page of an item.
+    DisplayContent { item_id: String },
+    /// Show the controls of the player.
+    ToggleOsd,
+    /// Show or hide the data about the video that plays.
+    ToggleStats,
+    /// The most bits a second of a stream; None for no limit.
+    SetMaxStreamingBitrate(Option<u64>),
     /// A general command this app does not do.
     Other(String),
 }
@@ -299,6 +319,24 @@ pub fn parse(kind: &str, data: &Value) -> Option<RemoteCommand> {
                     text: text("Text"),
                 },
                 "ToggleFullscreen" => RemoteCommand::ToggleFullscreen,
+                "GoHome" => RemoteCommand::GoHome,
+                "GoToSettings" => RemoteCommand::GoToSettings,
+                "GoToSearch" => RemoteCommand::GoToSearch,
+                "Back" => RemoteCommand::Back,
+                // The id comes from another device: only the form of an
+                // id of the server goes on.
+                "DisplayContent" => RemoteCommand::DisplayContent {
+                    item_id: Some(text("ItemId").replace('-', ""))
+                        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))?,
+                },
+                "ToggleOsd" => RemoteCommand::ToggleOsd,
+                "ToggleStats" => RemoteCommand::ToggleStats,
+                // Bits a second; zero or less takes the limit away.
+                "SetMaxStreamingBitrate" => RemoteCommand::SetMaxStreamingBitrate(
+                    Some(number("Bitrate").or_else(|| number("MaxBitrate")).filter(|b| b.is_finite())?)
+                        .filter(|b| *b >= 1.)
+                        .map(|b| b as u64),
+                ),
                 other => RemoteCommand::Other(other.to_string()),
             })
         }
@@ -323,6 +361,14 @@ pub enum Action {
     SetSubtitleStream(i64),
     Toast { header: String, text: String },
     ToggleFullscreen,
+    OpenHome,
+    OpenSettings,
+    OpenSearch,
+    Back,
+    OpenItem(String),
+    ShowControls,
+    ToggleStats,
+    SetMaxBitrate(Option<u64>),
     /// Nothing to do: the player is already in that state, or the command
     /// is not one this app does.
     Nothing,
@@ -341,6 +387,10 @@ pub struct Local {
 /// needs the items first.
 pub fn plan(command: &RemoteCommand, local: Local) -> Action {
     let with_player = |action: Action| if local.player_open { action } else { Action::Nothing };
+    // A change of page under a video that plays would show nothing and
+    // leave another page behind the player: the pages move only while no
+    // player is open.
+    let no_player = |action: Action| if local.player_open { Action::Nothing } else { action };
     match command {
         RemoteCommand::Play { .. } => Action::Nothing,
         RemoteCommand::Playstate(name) => match name.as_str() {
@@ -371,6 +421,14 @@ pub fn plan(command: &RemoteCommand, local: Local) -> Action {
             text: text.clone(),
         },
         RemoteCommand::ToggleFullscreen => Action::ToggleFullscreen,
+        RemoteCommand::GoHome => no_player(Action::OpenHome),
+        RemoteCommand::GoToSettings => no_player(Action::OpenSettings),
+        RemoteCommand::GoToSearch => no_player(Action::OpenSearch),
+        RemoteCommand::Back => no_player(Action::Back),
+        RemoteCommand::DisplayContent { item_id } => no_player(Action::OpenItem(item_id.clone())),
+        RemoteCommand::ToggleOsd => with_player(Action::ShowControls),
+        RemoteCommand::ToggleStats => with_player(Action::ToggleStats),
+        RemoteCommand::SetMaxStreamingBitrate(bitrate) => Action::SetMaxBitrate(*bitrate),
         RemoteCommand::Other(_) => Action::Nothing,
     }
 }
@@ -378,6 +436,50 @@ pub fn plan(command: &RemoteCommand, local: Local) -> Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pages_move_only_with_no_player_and_an_item_id_must_look_like_one() {
+        let general = |name: &str, args: Value| parse("GeneralCommand", &json!({ "Name": name, "Arguments": args }));
+        let id = "87d1696c2ba27c7e2b035666e81e6e1f";
+        assert_eq!(
+            general("DisplayContent", json!({ "ItemId": "87d1696c-2ba2-7c7e-2b03-5666e81e6e1f", "ItemType": "Episode" })),
+            Some(RemoteCommand::DisplayContent { item_id: id.into() })
+        );
+        for bad in ["", "abc", "../../System/Shutdown", "87d1696c2ba27c7e2b035666e81e6e1g", "87d1696c2ba27c7e2b035666e81e6e1f?x=1"] {
+            assert_eq!(general("DisplayContent", json!({ "ItemId": bad })), None, "{bad}");
+        }
+        assert_eq!(general("SetMaxStreamingBitrate", json!({ "Bitrate": "8000000" })), Some(RemoteCommand::SetMaxStreamingBitrate(Some(8_000_000))));
+        assert_eq!(general("SetMaxStreamingBitrate", json!({ "Bitrate": 0 })), Some(RemoteCommand::SetMaxStreamingBitrate(None)));
+        assert_eq!(general("SetMaxStreamingBitrate", json!({})), None);
+
+        let (idle, playing) = (Local::default(), Local { player_open: true, ..Default::default() });
+        let pages = [
+            (general("GoHome", json!({})), Action::OpenHome),
+            (general("GoToSettings", json!({})), Action::OpenSettings),
+            (general("GoToSearch", json!({})), Action::OpenSearch),
+            (general("Back", json!({})), Action::Back),
+            (general("DisplayContent", json!({ "ItemId": id })), Action::OpenItem(id.into())),
+        ];
+        for (command, action) in pages {
+            let command = command.unwrap();
+            assert_eq!(plan(&command, idle), action);
+            assert_eq!(plan(&command, playing), Action::Nothing, "{command:?}");
+        }
+        for (name, action) in [("ToggleOsd", Action::ShowControls), ("ToggleStats", Action::ToggleStats)] {
+            let command = general(name, json!({})).unwrap();
+            assert_eq!(plan(&command, playing), action);
+            assert_eq!(plan(&command, idle), Action::Nothing);
+        }
+        // The limit is a setting: it holds with or without a player.
+        let limit = RemoteCommand::SetMaxStreamingBitrate(Some(4_000_000));
+        assert_eq!(plan(&limit, idle), Action::SetMaxBitrate(Some(4_000_000)));
+        assert_eq!(plan(&limit, playing), Action::SetMaxBitrate(Some(4_000_000)));
+        // Every name the app tells the server it takes is one it reads.
+        for name in SUPPORTED_COMMANDS {
+            let args = json!({ "Volume": 5, "Index": 1, "ItemId": id, "Bitrate": 1 });
+            assert!(!matches!(general(name, args), Some(RemoteCommand::Other(_)) | None), "{name}");
+        }
+    }
 
     fn session(json: Value) -> SessionInfo {
         serde_json::from_value(json).expect("session")
@@ -531,7 +633,7 @@ mod tests {
             Some(RemoteCommand::DisplayMessage { header: "Hi".into(), text: "There".into() })
         );
         assert_eq!(general("ToggleFullscreen", json!({})), Some(RemoteCommand::ToggleFullscreen));
-        assert_eq!(general("GoHome", json!({})), Some(RemoteCommand::Other("GoHome".into())));
+        assert_eq!(general("Guide", json!({})), Some(RemoteCommand::Other("Guide".into())));
         // Messages of other kinds are not commands.
         assert_eq!(parse("Sessions", &json!([])), None);
         assert_eq!(parse("LibraryChanged", &json!({})), None);

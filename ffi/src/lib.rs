@@ -69,6 +69,10 @@ pub enum OfflineWhy {
     Timeout,
     Tls,
     Gateway { status: u16 },
+    /// The Jellyfin server answered that it is starting.
+    Starting,
+    /// A 503 that says when to try again (`Retry-After`), in seconds.
+    Later { secs: u32 },
 }
 
 impl std::fmt::Display for OfflineWhy {
@@ -88,6 +92,8 @@ impl From<anyhow::Error> for BloomError {
                     Why::Timeout => OfflineWhy::Timeout,
                     Why::Tls => OfflineWhy::Tls,
                     Why::Gateway(status) => OfflineWhy::Gateway { status },
+                    Why::Starting => OfflineWhy::Starting,
+                    Why::Later { secs } => OfflineWhy::Later { secs },
                 },
             },
             Verdict::Answered => Self::Answered { detail: format!("{err:#}") },
@@ -204,6 +210,42 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
         .map(|s| s.to_string())
         .or_else(|| panic.downcast_ref::<String>().cloned())
         .unwrap_or_else(|| "a panic".into())
+}
+
+// ----- Links ----------------------------------------------------------------
+
+/// Where a `bloom://` link leads (core's `link::Target`).
+#[derive(uniffi::Enum, Debug, PartialEq)]
+pub enum LinkTarget {
+    Home,
+    Item { id: String },
+    Play { id: String },
+    Search { query: String },
+}
+
+/// A link to the app, as core read it.
+#[derive(uniffi::Record, Debug, PartialEq)]
+pub struct AppLink {
+    pub target: LinkTarget,
+    /// The server the link is for, when it says so.
+    pub server: Option<String>,
+}
+
+/// Reads a link to the app; None for any other text. The text comes from
+/// outside the app.
+#[uniffi::export]
+pub fn parse_link(url: String) -> Option<AppLink> {
+    use bloom_core::link::Target;
+    let link = bloom_core::link::parse(&url)?;
+    Some(AppLink {
+        target: match link.target {
+            Target::Home => LinkTarget::Home,
+            Target::Item(id) => LinkTarget::Item { id },
+            Target::Play(id) => LinkTarget::Play { id },
+            Target::Search(query) => LinkTarget::Search { query },
+        },
+        server: link.server,
+    })
 }
 
 // ----- Languages ------------------------------------------------------------
@@ -353,6 +395,18 @@ pub struct MediaItem {
     /// has not aired yet.
     #[uniffi(default = None)]
     pub premiere: Option<String>,
+    /// The user's own rating: liked, not liked, or none.
+    #[uniffi(default = None)]
+    pub likes: Option<bool>,
+    /// Why an episode cannot play: "Missing", or "Airs 25 Dec 2026" (the
+    /// server lists it and has no file for it). None for an item with a
+    /// file.
+    #[uniffi(default = None)]
+    pub absent: Option<String>,
+    /// What an extra is, in words ("Behind the scenes"); none for an item
+    /// that is no extra.
+    #[uniffi(default = None)]
+    pub extra: Option<String>,
 }
 
 fn media(client: &Client, item: &Item) -> MediaItem {
@@ -394,6 +448,9 @@ fn media(client: &Client, item: &Item) -> MediaItem {
         episode_number: item.index_number,
         quality_tags: enhanced::card_tags(item),
         premiere: item.premiere_label(),
+        likes: item.user_data.likes,
+        absent: item.availability_label(&bloom_core::jellyfin::today()),
+        extra: item.extra_label(),
     }
 }
 
@@ -512,6 +569,9 @@ pub struct Detail {
     /// A show's creators (people of kind Creator), for "Created by".
     #[uniffi(default = [])]
     pub creators: Vec<PersonName>,
+    /// The special features and the trailer files of a film or a show.
+    #[uniffi(default = [])]
+    pub extras: Vec<MediaItem>,
 }
 
 /// A person's name with the id of their page.
@@ -633,6 +693,47 @@ pub struct DownloadInfo {
     /// About how big the file is (its bitrate over its length), for the
     /// room on the device; none when the server does not say.
     pub estimated_bytes: Option<u64>,
+    /// Set for a smaller copy the server converts (`download_quality`):
+    /// the id of its conversion, to end it (`end_transcode`). Such a
+    /// download has no length and starts again when it stops.
+    #[uniffi(default = None)]
+    pub play_session_id: Option<String>,
+    /// How long the item plays, to check a copy at its end (`copy_is_whole`).
+    #[uniffi(default = None)]
+    pub runtime_secs: Option<f64>,
+}
+
+/// One size a download can have (core's `download_quality::Choice`).
+#[derive(uniffi::Record)]
+pub struct DownloadChoice {
+    /// Bits per second; none for the file as it is.
+    pub bitrate: Option<u64>,
+    pub label: String,
+    pub bytes: Option<u64>,
+}
+
+/// True when the transport stream at `path` plays the whole of an item of
+/// `runtime_secs`: a copy the server cut short ends like a whole one.
+/// Reads the two ends of the file; call it off the main thread.
+#[uniffi::export]
+pub fn copy_is_whole(path: String, runtime_secs: f64) -> bool {
+    match bloom_core::ts::duration_secs(std::path::Path::new(&path)) {
+        Ok(Some(secs)) => bloom_core::ts::is_whole(secs, runtime_secs),
+        _ => false,
+    }
+}
+
+/// The source of a download and what the sizes are counted from: its
+/// bitrate and the codec of its picture.
+fn download_source<'a>(item: &'a bloom_core::jellyfin::Item, wanted: Option<&str>) -> (Option<&'a bloom_core::jellyfin::MediaSource>, Option<u64>, Option<&'a str>) {
+    let source = bloom_core::versions::pick(&item.media_sources, &item.id, wanted);
+    let codec = source.and_then(|s| {
+        s.media_streams
+            .iter()
+            .find(|stream| stream.kind == bloom_core::jellyfin::StreamKind::Video)
+            .and_then(|stream| stream.codec.as_deref())
+    });
+    (source, source.and_then(|s| s.bitrate), codec)
 }
 
 /// The timeline of an item (as the Mac reads it, `timeline_info`): its
@@ -895,6 +996,7 @@ impl Server {
                 cast,
                 collections: medias(&client, &data.collections),
                 creators: creators(&data.item),
+                extras: medias(&client, &data.extras),
             })
         })
         .await
@@ -943,6 +1045,13 @@ impl Server {
     pub async fn set_favorite(&self, item_id: String, favorite: bool) -> Result<(), BloomError> {
         let client = self.signed_in()?;
         run(move || client.set_favorite(&item_id, favorite).map(drop).map_err(Into::into)).await
+    }
+
+    /// The user's own rating of an item: liked, not liked, or none. The
+    /// answer is the rating the server kept.
+    pub async fn set_rating(&self, item_id: String, likes: Option<bool>) -> Result<Option<bool>, BloomError> {
+        let client = self.signed_in()?;
+        run(move || client.set_rating(&item_id, likes).map(|data| data.likes).map_err(Into::into)).await
     }
 
     /// How to play an item, as the server decides it. `from_start` ignores
@@ -1052,15 +1161,43 @@ impl Server {
 
     /// What a download of an item needs. `media_source_id` is the version
     /// to download (`media_versions`); none is the item's own file.
-    #[uniffi::method(default(media_source_id = None))]
-    pub async fn download_info(&self, item_id: String, media_source_id: Option<String>) -> Result<DownloadInfo, BloomError> {
+    ///
+    /// `max_bitrate` asks for a smaller copy; a file under it already
+    /// comes as it is. The copy takes `audio_index` (the user's own track
+    /// without one) and has `subtitle_index` drawn into its picture.
+    #[uniffi::method(default(media_source_id = None, max_bitrate = None, audio_index = None, subtitle_index = None))]
+    pub async fn download_info(
+        &self,
+        item_id: String,
+        media_source_id: Option<String>,
+        max_bitrate: Option<u64>,
+        audio_index: Option<i64>,
+        subtitle_index: Option<i64>,
+    ) -> Result<DownloadInfo, BloomError> {
+        use bloom_core::download_quality as quality;
         let client = self.signed_in()?;
         run(move || {
             let item = client.item(&item_id)?;
             // The version's own item serves its file (a source id is the id
             // of the item of its file).
-            let source = bloom_core::versions::pick(&item.media_sources, &item.id, media_source_id.as_deref());
+            let (source, source_bitrate, codec) = download_source(&item, media_source_id.as_deref());
             let file_id = source.map_or(item.id.as_str(), |s| if s.id.is_empty() { item.id.as_str() } else { s.id.as_str() });
+            let runtime_secs = item.run_time_ticks.map(|ticks| ticks as f64 / 10_000_000.);
+            if let Some(bitrate) = max_bitrate.filter(|bitrate| quality::is_smaller(*bitrate, source_bitrate, codec)) {
+                let play_session_id = uuid_v4();
+                let tracks = quality::Tracks { audio: audio_index, subtitle: subtitle_index };
+                let query = quality::stream_query(file_id, &client.device_id, &play_session_id, bitrate, tracks);
+                return Ok(DownloadInfo {
+                    url: client.url(&format!("/Videos/{}/stream.ts", item.id), &query),
+                    authorization: client.auth_header(),
+                    item: media(&client, &item),
+                    file_extension: "ts".into(),
+                    segments: segments(&client, &item.id),
+                    estimated_bytes: item.runtime_secs().map(|secs| quality::estimate_bytes(bitrate, secs)),
+                    play_session_id: Some(play_session_id),
+                    runtime_secs,
+                });
+            }
             let file_extension = source
                 .and_then(|s| s.path.as_deref())
                 .and_then(|p| std::path::Path::new(p).extension())
@@ -1078,7 +1215,26 @@ impl Server {
                     .and_then(|s| s.bitrate)
                     .zip(item.runtime_secs())
                     .map(|(bitrate, secs)| (bitrate / 8).saturating_mul(secs.max(0).unsigned_abs())),
+                play_session_id: None,
+                runtime_secs,
             })
+        })
+        .await
+    }
+
+    /// The sizes a download of an item can have: the file as it is, then
+    /// the smaller copies under its bitrate.
+    #[uniffi::method(default(media_source_id = None))]
+    pub async fn download_choices(&self, item_id: String, media_source_id: Option<String>) -> Result<Vec<DownloadChoice>, BloomError> {
+        let client = self.signed_in()?;
+        run(move || {
+            let item = client.item(&item_id)?;
+            let (source, bitrate, codec) = download_source(&item, media_source_id.as_deref());
+            let size = source.and_then(|s| s.size);
+            Ok(bloom_core::download_quality::choices(bitrate, codec, item.runtime_secs(), size)
+                .into_iter()
+                .map(|choice| DownloadChoice { bitrate: choice.bitrate, label: choice.label, bytes: choice.bytes })
+                .collect())
         })
         .await
     }

@@ -116,6 +116,14 @@ final class PlayerModel {
     private var choicesFor: String?
     /// What plays next: the queue's first, or the next episode.
     var nextItem: MediaItem? { queue.first ?? info?.next }
+    /// The answer of the server for the item that follows (`aheadTick`).
+    private struct Ahead {
+        let itemId: String
+        let fromStart: Bool
+        let quality: UInt64?
+        let answer: Task<(PlayInfo, UInt64?)?, Never>
+    }
+    @ObservationIgnored private var ahead: Ahead?
     /// "Hide" on the Up next card.
     var upNextHidden = false
     /// "Are you still watching?" shows over the paused next episode.
@@ -231,7 +239,12 @@ final class PlayerModel {
             burnIn = false
         }
         do {
-            let (info, cap) = try await playInfo(server: server, itemId: itemId, fromStart: fromStart, at: at)
+            // The answer asked ahead while the item before played, or the
+            // server now.
+            let made = await takeAhead(itemId: itemId, fromStart: fromStart, at: at)
+            let (info, cap) = if let made { made } else {
+                try await playInfo(server: server, itemId: itemId, fromStart: fromStart, at: at)
+            }
             // A later load or the close came meanwhile: this answer's
             // session ends at once (no transcode for a stream nobody reads).
             guard token == loadToken, self.mpv === mpv else {
@@ -397,7 +410,73 @@ final class PlayerModel {
     /// server, when it answers, still gives the segments and the reports);
     /// offline, from what the download kept. With the cap the stream was
     /// asked with, which `load` keeps once the answer is its own.
-    private func playInfo(server: Server, itemId: String, fromStart: Bool, at: Double?) async throws -> (PlayInfo, UInt64?) {
+    // MARK: The next item, asked ahead
+
+    /// The next item is asked for this long before the end.
+    private static let aheadSecs = 45.0
+
+    /// Near the end of an item that the next one follows by itself, asks
+    /// the server how to play that one, so its start does not wait for
+    /// the answer (the Mac's `ahead_tick`). The Mac also lets mpv open
+    /// the stream ahead; that is a command of its own libmpv, which this
+    /// one has not. Away from the end the answer is dropped.
+    private func aheadTick() {
+        let nearEnd = state.duration > 0 && state.duration - state.position <= Self.aheadSecs
+        let follows = !queue.isEmpty || (info?.next != nil && prefs?.bool("EnableNextEpisodeAutoPlay", default: true) ?? true)
+        guard nearEnd, follows, !finished, sleepChoice != .endOfItem, SyncBridge.shared.group == nil,
+              let server, let next = nextItem, !next.isSeries, Downloads.shared.localFile(next.id) == nil else {
+            // A seek back from the end drops the answer. The end itself
+            // keeps it (mpv has no duration between two files): the load
+            // of the next item takes it.
+            if finished || (state.duration > 0 && !nearEnd) { dropAhead() }
+            return
+        }
+        guard ahead?.itemId != next.id else { return }
+        dropAhead()
+        let (id, fromStart) = (next.id, !queue.isEmpty)
+        NSLog("PLAYER: ahead; asking for %@", id)
+        ahead = Ahead(itemId: id, fromStart: fromStart, quality: quality, answer: Task { [weak self] in
+            guard let self else { return nil }
+            return try? await self.playInfo(server: server, itemId: id, fromStart: fromStart, at: nil, plain: true)
+        })
+    }
+
+    /// Drops the answer asked ahead; a transcode it named is ended.
+    private func dropAhead() {
+        guard let had = ahead else { return }
+        ahead = nil
+        Self.end(had, on: server)
+    }
+
+    private static func end(_ had: Ahead, on server: Server?) {
+        Task {
+            if let (info, _) = await had.answer.value, info.transcoding {
+                try? await server?.endTranscode(playSessionId: info.playSessionId)
+            }
+        }
+    }
+
+    /// The answer asked ahead, for the load it was asked for: the same
+    /// item from the same place, with no choice of a track, a version or
+    /// another quality since. Nothing stays ahead.
+    private func takeAhead(itemId: String, fromStart: Bool, at: Double?) async -> (PlayInfo, UInt64?)? {
+        guard let had = ahead else { return nil }
+        ahead = nil
+        let fits = had.itemId == itemId && had.fromStart == fromStart && had.quality == quality && at == nil
+            && chosenAudio == nil && chosenSubtitle == nil && !burnIn && version?.itemId != itemId
+        guard fits, let made = await had.answer.value else {
+            if !fits { Self.end(had, on: server) }
+            return nil
+        }
+        NSLog("PLAYER: ahead; %@ starts with the answer made ahead", itemId)
+        return made
+    }
+
+    /// `plain` asks with no choice of the user: for the item that follows
+    /// (`aheadTick`), since the choices are of the item that plays.
+    private func playInfo(server: Server, itemId: String, fromStart: Bool, at: Double?,
+                          plain: Bool = false) async throws -> (PlayInfo, UInt64?) {
+        let (chosenAudio, chosenSubtitle, burnIn) = plain ? (nil, nil, false) : (chosenAudio, chosenSubtitle, burnIn)
         // The version chosen for this item. A download plays from this
         // device when nothing is chosen or it is the version chosen; another
         // version comes from the server.
@@ -672,6 +751,7 @@ final class PlayerModel {
         infoTask?.cancel()
         // The sleep timer ends with its player.
         setSleep(.off)
+        dropAhead()
         Task { await endSession() }
         mpv?.stop()
         mpv = nil
@@ -768,6 +848,7 @@ final class PlayerModel {
     private func changed(_ new: Mpv.State) {
         let pausedChanged = new.paused != state.paused
         state = new
+        aheadTick()
         if new.tracks != tracks { tracks = new.tracks }
         if let failure = new.failure, error == nil {
             NSLog("PLAYER: mpv stopped: %@", failure)

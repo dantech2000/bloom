@@ -765,6 +765,223 @@ final class Shots: XCTestCase {
 
     /// Playlists: a film goes into a new playlist from its page's More
     /// menu; the playlist page lists it and plays it.
+    /// The detail page's extras, the user's own rating, and the episodes
+    /// the server has no file for (the mock: The Long Harbour has three
+    /// extras; the first season of The Night Desk two absent episodes).
+    func testDetailExtras() {
+        MockServer.request("POST", "/mock/missing-episodes")
+        let app = launch()
+        func card(_ title: String) -> XCUIElement {
+            let card = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label BEGINSWITH %@", title)).firstMatch
+            for _ in 0..<6 where !card.exists {
+                app.swipeUp()
+                sleep(1)
+            }
+            XCTAssertTrue(card.waitForExistence(timeout: 10), "No card of \(title) on Home")
+            return card
+        }
+        func openMore() {
+            let more = app.buttons["detail.more"]
+            XCTAssertTrue(more.waitForExistence(timeout: 15))
+            sleep(2)
+            let mores = app.buttons.matching(identifier: "detail.more").allElementsBoundByIndex
+            (mores.first(where: \.isHittable) ?? more).tap()
+        }
+        func likes() -> Bool? {
+            let item = MockServer.json("/Items/9b282f60904c2931b6f32b70115e12b8") as? [String: Any]
+            return (item?["UserData"] as? [String: Any])?["Likes"] as? Bool
+        }
+        card("The Long Harbour").tap()
+        // The rating: a choice, the other choice, and the same one again.
+        openMore()
+        XCTAssertTrue(app.buttons["I like this"].waitForExistence(timeout: 5), "No rating in the More menu")
+        shot("41a-rating-menu")
+        app.buttons["I like this"].tap()
+        sleep(2)
+        XCTAssertEqual(likes(), true, "The server did not get the like")
+        openMore()
+        app.buttons["Not for me"].tap()
+        sleep(2)
+        XCTAssertEqual(likes(), false, "The server did not get the other choice")
+        openMore()
+        shot("41b-rating-chosen")
+        app.buttons["Not for me"].tap()
+        sleep(2)
+        XCTAssertNil(likes(), "The same choice again did not take the rating away")
+        // The extras: a row with what each one is.
+        let extras = app.descendants(matching: .any)["detail.extras"]
+        for _ in 0..<5 where !extras.exists {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(extras.waitForExistence(timeout: 5), "No Extras row")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Behind the scenes'")).firstMatch.exists,
+                      "An extra does not say what it is")
+        shot("41c-extras")
+        app.buttons.matching(NSPredicate(format: "label CONTAINS 'Deleted scene'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 15), "An extra's page has no Play")
+        shot("41d-extra-page")
+        app.terminate()
+
+        // The episodes with no file: named in the list, and they do not play.
+        let again = launch()
+        _ = again
+        // A card of the show on Home is an episode's; its page links to
+        // the season, whose page lists the episodes.
+        card("The Night Desk").tap()
+        let season = app.buttons["detail.season-link"]
+        if season.waitForExistence(timeout: 15) {
+            sleep(2)
+            season.tap()
+            sleep(2)
+        }
+        let missing = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Missing'")).firstMatch
+        let unaired = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Airs 15 Jan 2099'")).firstMatch
+        for _ in 0..<8 where !unaired.exists {
+            app.swipeUp()
+            sleep(1)
+        }
+        XCTAssertTrue(missing.exists, "The missing episode is not listed")
+        XCTAssertTrue(unaired.exists, "The episode not aired yet is not listed")
+        shot("41e-missing-episodes")
+        missing.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["toast"].waitForExistence(timeout: 5), "A missing episode gave no reason")
+        XCTAssertFalse(app.buttons["player.close"].exists, "A missing episode opened the player")
+        shot("41f-missing-toast")
+    }
+
+    /// A smaller copy of a film from a real Jellyfin (SHOT_SYNCPLAY, the
+    /// container of dev/jellyfin-local): the size from "Download as" in
+    /// the More menu, the server's conversion, the check of the copy's
+    /// length, and the copy plays. The mock converts nothing.
+    func testSmallerDownload() throws {
+        guard let server = ProcessInfo.processInfo.environment["SHOT_SYNCPLAY"], !server.isEmpty else {
+            throw XCTSkip("needs SHOT_SYNCPLAY=<dev/jellyfin-local address>")
+        }
+        let app = XCUIApplication()
+        app.launchEnvironment = [
+            "BLOOM_SERVER": server, "BLOOM_USER": "bloom-test", "BLOOM_PASSWORD": "bloom-test",
+            "BLOOM_MUTED": "1", "BLOOM_NO_REPORT": "1", "BLOOM_CHROMECAST_MOCK": "1", "BLOOM_CONTROLS_STAY": "1",
+        ]
+        app.launch()
+        XCTAssertTrue(app.descendants(matching: .any)["hero"].waitForExistence(timeout: 60), "Home did not load")
+        // Removes the copy from the Downloads tab; true when none is left.
+        func removeCopy() -> Bool {
+            app.buttons["Downloads"].firstMatch.tap()
+            sleep(1)
+            // The row of the list: the page of the film on Home has the
+            // same title, behind this tab.
+            func row() -> XCUIElement? {
+                app.staticTexts.matching(NSPredicate(format: "label == 'Sintel'")).allElementsBoundByIndex.first(where: \.isHittable)
+            }
+            for _ in 0..<3 {
+                guard let row = row() else { return true }
+                row.swipeLeft()
+                let remove = app.buttons["Remove"].firstMatch
+                if remove.waitForExistence(timeout: 3) { remove.tap() }
+                sleep(1)
+            }
+            return row() == nil
+        }
+        // A run that failed may have left its copy.
+        XCTAssertTrue(removeCopy(), "An old copy stays")
+        // Sintel, the 20 s clip of the container, by its link.
+        let film = "4d9bae7ba369f70422265cc2c7634e95"
+        XCUIDevice.shared.system.open(URL(string: "bloom://item/\(film)")!)
+        let more = app.buttons["detail.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 20), "No More menu")
+        sleep(3) // the sizes come from the server
+        let mores = app.buttons.matching(identifier: "detail.more").allElementsBoundByIndex
+        (mores.first(where: \.isHittable) ?? more).tap()
+        let downloadAs = app.buttons["Download as"]
+        XCTAssertTrue(downloadAs.waitForExistence(timeout: 5), "No sizes in the More menu")
+        downloadAs.tap()
+        let small = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '480p'")).firstMatch
+        XCTAssertTrue(small.waitForExistence(timeout: 5), "No small size")
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Original'")).firstMatch.exists, "No Original")
+        shot("43a-download-sizes")
+        small.tap()
+        let done = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Downloaded'")).firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 60), "The copy did not finish")
+        shot("43b-copy-downloaded")
+        app.buttons["Downloads"].firstMatch.tap()
+        sleep(1)
+        shot("43c-copy-in-downloads")
+        // The copy is smaller than the file (6.5 MB): its row says its size.
+        let sizes = app.staticTexts.allElementsBoundByIndex.map(\.label).filter { $0.hasSuffix(" MB") || $0.hasSuffix(" KB") }
+        print("SHOTS-COPY: \(sizes)")
+        XCTAssertTrue(sizes.contains { ($0.hasSuffix(" MB") && (Double($0.dropLast(3).replacingOccurrences(of: ",", with: ".")) ?? 9) < 4) || $0.hasSuffix(" KB") },
+                      "The copy is not smaller than the file: \(sizes)")
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Sintel'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["player.close"].waitForExistence(timeout: 20), "The copy did not play")
+        sleep(4)
+        shot("43d-copy-plays")
+        // Paused first: a tap waits for an idle app, and a playing video
+        // never is (specs/ios-native/README.md, "Working notes").
+        app.buttons["player.pause"].tap()
+        sleep(1)
+        let close = app.buttons["player.close"]
+        close.tap()
+        if !close.waitForNonExistence(timeout: 5) { close.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 10), "The player did not close")
+        sleep(2) // the screen turns back
+        XCTAssertTrue(removeCopy(), "The copy was not removed")
+    }
+
+    /// Links to the app (`bloom://`): the page of an item, a search, Home,
+    /// a play, a text that is no link, and a link that starts the app.
+    func testLinks() {
+        let app = launch()
+        let film = "9b282f60904c2931b6f32b70115e12b8"
+        let hero = app.descendants(matching: .any)["hero"]
+        // The system hands the link to the app that runs (`app.open` would
+        // start the app again).
+        func go(_ url: URL) { XCUIDevice.shared.system.open(url) }
+        go(URL(string: "bloom://item/\(film)")!)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 15), "The link did not open the page")
+        XCTAssertTrue(app.staticTexts["The Long Harbour"].firstMatch.waitForExistence(timeout: 5), "Not the page of the item")
+        sleep(2)
+        shot("42a-link-item")
+        // A text that is no link changes nothing, and asks the server nothing.
+        go(URL(string: "bloom://item/..%2F..%2FSystem%2FShutdown")!)
+        go(URL(string: "bloom://signout")!)
+        sleep(2)
+        XCTAssertTrue(app.buttons["detail.play"].exists, "A text that is no link moved the page")
+        go(URL(string: "bloom://search?q=harbour")!)
+        let found = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH 'card.' AND label BEGINSWITH 'The Long Harbour'")).firstMatch
+        XCTAssertTrue(found.waitForExistence(timeout: 15), "The link did not search")
+        shot("42b-link-search")
+        go(URL(string: "bloom://home")!)
+        XCTAssertTrue(hero.waitForExistence(timeout: 10), "The link did not go Home")
+        sleep(1)
+        XCTAssertFalse(app.buttons["detail.play"].exists, "Home still has the page of the item on it")
+        go(URL(string: "bloom://play/\(film)")!)
+        XCTAssertTrue(app.descendants(matching: .any)["Video"].waitForExistence(timeout: 20), "The link did not play")
+        app.terminate()
+        // A link that starts the app: it waits for the first load.
+        app.open(URL(string: "bloom://item/\(film)")!)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 40), "The link that started the app did not open the page")
+        sleep(2)
+        shot("42c-link-cold")
+    }
+
+    /// A server that starts (the mock answers 503 "Jellyfin Server is
+    /// loading" for a while): the app comes back by itself, sooner than
+    /// its 30 seconds between two looks at a server that is away.
+    func testServerStarts() {
+        let app = launch()
+        MockServer.request("POST", "/mock/away?secs=8")
+        // A pull on Home asks the server.
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        top.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 8), "The app did not see that the server went away")
+        shot("42-server-starts")
+        // 8 seconds of 503, asked again every 2.
+        XCTAssertTrue(app.descendants(matching: .any)["hero"].waitForExistence(timeout: 14), "Home did not come back when the server was up")
+    }
+
     func testLists() {
         let app = launch()
         let card = firstCard(app)

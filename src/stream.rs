@@ -9,6 +9,7 @@
 use crate::player::TrackKind;
 use crate::jellyfin::{StreamKind, SubtitleDelivery};
 use crate::jellyfin::Method;
+use std::time::{Duration, Instant};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicU64, Ordering},
@@ -48,6 +49,173 @@ pub fn max_bitrate() -> Option<u64> {
 /// The last answer of the server, for the player and for the end of the
 /// app (a transcode left on the server would run on).
 static CURRENT: Mutex<Option<Arc<Resolved>>> = Mutex::new(None);
+
+/// The item that follows the one in the player, made ready before its
+/// load (`prepare_ahead`): the answer of the server, which mpv opens
+/// ahead (`Player::prefetch`).
+#[derive(Default)]
+enum Ahead {
+    #[default]
+    None,
+    /// The server is asked.
+    Asking(AheadKey),
+    Ready(AheadKey, Arc<Resolved>, Instant),
+    /// The server refused: not asked again for this item.
+    Failed(AheadKey),
+}
+
+/// What an answer is good for: the item, and the limit it was asked with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct AheadKey {
+    item_id: String,
+    max_bitrate: Option<u64>,
+}
+
+/// An answer made ahead is used for this long: the address of a
+/// transcode the server has ended would play nothing.
+const AHEAD_FRESH: Duration = Duration::from_secs(300);
+
+impl Ahead {
+    /// The item is wanted ahead. True when the server is to be asked;
+    /// `unused` gets what was ready for another item.
+    fn ask(&mut self, key: &AheadKey, unused: &mut Option<Arc<Resolved>>) -> bool {
+        match self {
+            Ahead::Asking(had) | Ahead::Failed(had) if had == key => return false,
+            Ahead::Ready(had, _, at) if had == key && at.elapsed() < AHEAD_FRESH => return false,
+            _ => {}
+        }
+        *unused = std::mem::replace(self, Ahead::Asking(key.clone())).into_unused();
+        true
+    }
+
+    /// The server answered for `key`. The answer comes back when it is
+    /// kept; an answer for an item that is not asked for any more (a load
+    /// or another item came meanwhile) goes to `unused`: mpv must not open
+    /// it, and nobody would end its transcode.
+    fn answer(
+        &mut self,
+        key: AheadKey,
+        answer: Result<Resolved>,
+        unused: &mut Option<Arc<Resolved>>,
+    ) -> Option<Arc<Resolved>> {
+        let wanted = matches!(self, Ahead::Asking(had) if *had == key);
+        match answer {
+            Ok(resolved) if wanted => {
+                let resolved = Arc::new(resolved);
+                *self = Ahead::Ready(key, resolved.clone(), Instant::now());
+                Some(resolved)
+            }
+            Ok(resolved) => {
+                *unused = Some(Arc::new(resolved));
+                None
+            }
+            Err(err) => {
+                log::debug!("playback info ahead for {}: {err:#}", key.item_id);
+                if wanted {
+                    *self = Ahead::Failed(key);
+                }
+                None
+            }
+        }
+    }
+
+    /// The answer made ahead for this load, taken; none when the load asks
+    /// for something the answer was not made for. Nothing stays ahead.
+    fn take(&mut self, load: &Load, max_bitrate: Option<u64>, unused: &mut Option<Arc<Resolved>>) -> Option<Arc<Resolved>> {
+        let plain = load.audio.is_none() && load.subtitle.is_none() && !load.burn_in && load.media_source_id.is_none();
+        match std::mem::take(self) {
+            Ahead::Ready(key, resolved, at)
+                if plain
+                    && key.item_id == load.item_id
+                    && key.max_bitrate == max_bitrate
+                    && at.elapsed() < AHEAD_FRESH =>
+            {
+                Some(resolved)
+            }
+            other => {
+                *unused = other.into_unused();
+                None
+            }
+        }
+    }
+
+    /// The answer that was ready, when nothing will load it.
+    fn into_unused(self) -> Option<Arc<Resolved>> {
+        match self {
+            Ahead::Ready(_, resolved, _) => Some(resolved),
+            _ => None,
+        }
+    }
+}
+
+static AHEAD: Mutex<Ahead> = Mutex::new(Ahead::None);
+
+/// Makes the item that follows ready: asks the server how to play it, on
+/// a thread, and lets mpv open the stream. Does nothing when that item is
+/// ready, asked for or refused already; another item ahead is dropped.
+pub fn prepare_ahead(player: &Player, client: Client, item_id: &str, title: String) {
+    let key = AheadKey { item_id: item_id.to_string(), max_bitrate: max_bitrate() };
+    let mut unused = None;
+    let ask = AHEAD.lock().unwrap().ask(&key, &mut unused);
+    release(player, unused);
+    if !ask {
+        return;
+    }
+    let player = player.clone();
+    let _ = std::thread::Builder::new().name("playback-info-ahead".into()).spawn(move || {
+        let load = Load { item_id: key.item_id.clone(), title, ..Default::default() };
+        let answer = negotiate(&client, &load);
+        let mut unused = None;
+        {
+            // mpv hears of the stream under the lock: a load that takes
+            // the answer comes after the prefetch, not before it.
+            let mut ahead = AHEAD.lock().unwrap();
+            if let Some(resolved) = ahead.answer(key, answer, &mut unused) {
+                log::info!("ahead {}: {} ready", load.item_id, resolved.play_method.as_str());
+                player.prefetch(Some(&resolved.url));
+            }
+        }
+        if let Some(resolved) = unused {
+            end_transcode(&resolved);
+        }
+    });
+}
+
+/// Drops what was made ready ahead: nothing will load it.
+pub fn drop_ahead(player: &Player) {
+    let unused = std::mem::take(&mut *AHEAD.lock().unwrap()).into_unused();
+    release(player, unused);
+}
+
+/// The answer made ahead for this load, taken (`Ahead::take`).
+fn take_ahead(player: &Player, load: &Load) -> Option<Arc<Resolved>> {
+    let mut unused = None;
+    let taken = AHEAD.lock().unwrap().take(load, max_bitrate(), &mut unused);
+    release(player, unused);
+    taken
+}
+
+/// Ends what an unused answer left: the stream mpv opened, and the
+/// transcode of the server.
+fn release(player: &Player, unused: Option<Arc<Resolved>>) {
+    if let Some(resolved) = unused {
+        player.prefetch(None);
+        end_transcode(&resolved);
+    }
+}
+
+/// Ends the transcode of an answer nobody plays, off the caller's thread.
+fn end_transcode(resolved: &Resolved) {
+    if resolved.play_method != PlayMethod::Transcode {
+        return;
+    }
+    let (client, id) = (resolved.client.clone(), resolved.play_session_id.clone());
+    let _ = std::thread::Builder::new().name("ahead-unused".into()).spawn(move || {
+        if let Err(err) = client.stop_encoding(&id) {
+            log::debug!("transcode made ahead not ended: {err:#}");
+        }
+    });
+}
 
 /// The last answer of the server, whatever its item; none before the
 /// first load. While a load is on its way this is still the answer for
@@ -503,6 +671,14 @@ pub fn start(player: &Player, client: Client, load: Load) {
         );
         return;
     }
+    // The answer made ahead, while the item before played: no wait for
+    // the server, and mpv has the stream open.
+    if let Some(resolved) = take_ahead(player, &load) {
+        log::info!("play {}: {} (made ready ahead)", load.item_id, resolved.play_method.as_str());
+        let request = request_of(client, load, &resolved);
+        hand_over(player, generation, resolved, request);
+        return;
+    }
     let player = player.clone();
     let _ = std::thread::Builder::new()
         .name("playback-info".into())
@@ -515,21 +691,7 @@ pub fn start(player: &Player, client: Client, load: Load) {
                     resolved.reasons.join(",")
                 );
                 let resolved = Arc::new(resolved);
-                let subtitles = resolved.external_subs.clone();
-                let request = PlayRequest {
-                    client,
-                    item_id: load.item_id,
-                    url: resolved.url.clone(),
-                    title: load.title,
-                    start_secs: load.start_secs,
-                    paused: load.paused,
-                    token: load.token,
-                    play_session_id: Some(resolved.play_session_id.clone()),
-                    play_method: resolved.reported_method().to_string(),
-                    transcoding: resolved.play_method == PlayMethod::Transcode,
-                    media_source_id: resolved.media_source_id.clone(),
-                    subtitles,
-                };
+                let request = request_of(client, load, &resolved);
                 hand_over(&player, generation, resolved, request);
             }
             Err(err) => {
@@ -546,6 +708,24 @@ pub fn start(player: &Player, client: Client, load: Load) {
                 player.fail_load(generation, load.token, &message, gone);
             }
         });
+}
+
+/// What the player loads for an answer of the server.
+fn request_of(client: Client, load: Load, resolved: &Resolved) -> PlayRequest {
+    PlayRequest {
+        client,
+        item_id: load.item_id,
+        url: resolved.url.clone(),
+        title: load.title,
+        start_secs: load.start_secs,
+        paused: load.paused,
+        token: load.token,
+        play_session_id: Some(resolved.play_session_id.clone()),
+        play_method: resolved.reported_method().to_string(),
+        transcoding: resolved.play_method == PlayMethod::Transcode,
+        media_source_id: resolved.media_source_id.clone(),
+        subtitles: resolved.external_subs.clone(),
+    }
 }
 
 /// Hands the answer of the server to the player and remembers it, or ends
@@ -1216,7 +1396,13 @@ impl Bloom {
             "" | "state" => {
                 let status = &self.playback.status;
                 let cap = max_bitrate().map_or("auto".to_string(), |b| (b / 1000).to_string());
-                let link = crate::adaptive::describe(self.sync.in_group());
+                // The data overlay and the controls, for the remote commands.
+                let link = format!(
+                    "{} info={} controls={}",
+                    crate::adaptive::describe(self.sync.in_group()),
+                    self.playback.info,
+                    self.playback.controls_visible
+                );
                 match current() {
                     Some(r) => format!(
                         "method={} cap={cap} session={} reasons=[{}] source={} target={} decoded={}x{} \
@@ -1444,6 +1630,94 @@ mod tests {
             resolved.url,
             format!("https://media.example.com/Videos/{ITEM}/stream?static=true&mediaSourceId=ffeeddccbbaa99887766554433221100")
         );
+    }
+
+    fn ahead_key(item: &str) -> AheadKey {
+        AheadKey { item_id: item.into(), max_bitrate: None }
+    }
+
+    fn answer_for(item: &str) -> Result<Resolved> {
+        let info: PlaybackInfo = serde_json::from_str(TRANSCODE).unwrap();
+        resolve(&client(), item, &info, None)
+    }
+
+    fn plain_load(item: &str) -> Load {
+        Load { item_id: item.into(), ..Default::default() }
+    }
+
+    /// The item made ready ahead is loaded with the answer the server
+    /// gave ahead, once; a second ask for it while it is ready asks
+    /// nobody.
+    #[test]
+    fn the_answer_made_ahead_is_taken_by_the_load_of_its_item() {
+        let (mut ahead, mut unused) = (Ahead::None, None);
+        assert!(ahead.ask(&ahead_key(ITEM), &mut unused));
+        assert!(!ahead.ask(&ahead_key(ITEM), &mut unused), "asked twice");
+        let kept = ahead.answer(ahead_key(ITEM), answer_for(ITEM), &mut unused).expect("the answer is kept");
+        assert!(!ahead.ask(&ahead_key(ITEM), &mut unused), "asked again while ready");
+        let taken = ahead.take(&plain_load(ITEM), None, &mut unused).expect("the load takes it");
+        assert!(Arc::ptr_eq(&kept, &taken));
+        assert!(unused.is_none());
+        assert!(ahead.take(&plain_load(ITEM), None, &mut unused).is_none(), "taken twice");
+    }
+
+    /// The race of the answer with a load: the server is asked for the
+    /// next episode, the user starts another item, and the answer comes
+    /// after that. It must not stay ahead (mpv would open a stream nobody
+    /// plays) and its transcode must be ended. Without the check in
+    /// `Ahead::answer` the answer was kept.
+    #[test]
+    fn an_answer_that_comes_after_another_load_is_not_kept() {
+        let (mut ahead, mut unused) = (Ahead::None, None);
+        assert!(ahead.ask(&ahead_key(ITEM), &mut unused));
+        assert!(ahead.take(&plain_load("another item"), None, &mut unused).is_none());
+        assert!(ahead.answer(ahead_key(ITEM), answer_for(ITEM), &mut unused).is_none(), "a late answer was kept");
+        let left = unused.take().expect("the late answer is handed back, to end its transcode");
+        assert_eq!(left.play_method, PlayMethod::Transcode);
+        assert!(matches!(ahead, Ahead::None));
+        // The same when another item is wanted ahead meanwhile.
+        assert!(ahead.ask(&ahead_key(ITEM), &mut unused));
+        assert!(ahead.ask(&ahead_key("the one after"), &mut unused));
+        assert!(ahead.answer(ahead_key(ITEM), answer_for(ITEM), &mut unused).is_none());
+        assert!(unused.take().is_some());
+        assert!(matches!(&ahead, Ahead::Asking(key) if key.item_id == "the one after"));
+    }
+
+    /// An answer made ahead is for a plain load at the limit it was asked
+    /// with. A load with a track choice, another version or another limit
+    /// asks the server itself, and the answer made ahead is handed back.
+    #[test]
+    fn a_load_that_asks_for_something_else_does_not_take_the_answer_made_ahead() {
+        let choices: [fn(&mut Load); 4] = [
+            |load| load.audio = Some(2),
+            |load| load.subtitle = Some(-1),
+            |load| load.burn_in = true,
+            |load| load.media_source_id = Some("another version".into()),
+        ];
+        for choose in choices {
+            let (mut ahead, mut unused) = (Ahead::None, None);
+            ahead.ask(&ahead_key(ITEM), &mut unused);
+            ahead.answer(ahead_key(ITEM), answer_for(ITEM), &mut unused);
+            let mut load = plain_load(ITEM);
+            choose(&mut load);
+            assert!(ahead.take(&load, None, &mut unused).is_none(), "{load:?}");
+            assert!(unused.is_some(), "the unused answer is not handed back: {load:?}");
+        }
+        let (mut ahead, mut unused) = (Ahead::None, None);
+        ahead.ask(&ahead_key(ITEM), &mut unused);
+        ahead.answer(ahead_key(ITEM), answer_for(ITEM), &mut unused);
+        assert!(ahead.take(&plain_load(ITEM), Some(4_000_000), &mut unused).is_none(), "another limit");
+        assert!(unused.is_some());
+    }
+
+    /// An item the server refused ahead is not asked for at every tick.
+    #[test]
+    fn an_item_the_server_refused_ahead_is_not_asked_for_again() {
+        let (mut ahead, mut unused) = (Ahead::None, None);
+        assert!(ahead.ask(&ahead_key(ITEM), &mut unused));
+        assert!(ahead.answer(ahead_key(ITEM), Err(anyhow!("503")), &mut unused).is_none());
+        assert!(!ahead.ask(&ahead_key(ITEM), &mut unused));
+        assert!(ahead.ask(&ahead_key("the one after"), &mut unused));
     }
 
     /// Finding 4 of the review: ending the transcode of a load that lost to

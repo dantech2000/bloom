@@ -242,6 +242,8 @@ struct Session {
     now_playing_item: Option<Item>,
     play_state: PlayState,
     transcoding_info: Option<Transcoding>,
+    /// The session takes commands: a message, a stop.
+    supports_remote_control: bool,
     /// Other idle sessions of the same device, folded into this row
     /// ([`one_row_per_device`]).
     #[serde(skip)]
@@ -586,6 +588,108 @@ fn server_card(data: &Data, wide: bool, cx: &mut Context<Bloom>) -> Div {
         )
 }
 
+/// A session as its "…" menu needs it.
+#[derive(Clone)]
+pub(crate) struct SessionTarget {
+    pub id: String,
+    /// "Ana on Living Room TV".
+    pub name: String,
+    /// The title that plays; none while the session is idle.
+    pub playing: Option<String>,
+}
+
+impl SessionTarget {
+    fn of(session: &Session) -> Self {
+        let user = session.user_name.clone().unwrap_or_default();
+        Self {
+            id: session.id.clone(),
+            name: if user.is_empty() { session.device_name.clone() } else { format!("{user} on {}", session.device_name) },
+            playing: session.now_playing_item.as_ref().map(|item| item.name.clone()),
+        }
+    }
+}
+
+/// How long a message stays on the other session.
+const MESSAGE_MS: u32 = 10_000;
+
+/// The entries of a session's "…" menu: a message, and a stop of what it
+/// plays, each behind its form or its question.
+pub(crate) fn session_menu(target: &SessionTarget, cx: &Context<Bloom>) -> Vec<crate::ui::menu::MenuItem> {
+    use crate::ui::menu::MenuItem;
+    let handle = cx.weak_entity();
+    let mut items = Vec::new();
+    {
+        let (handle, target) = (handle.clone(), target.clone());
+        items.push(
+            MenuItem::new("admin.dash.session.message", "Send a message…")
+                .icon(LucideIcon::MessageSquare)
+                .on_click(move |_, _, cx| {
+                    handle.update(cx, |this, cx| ask_message(this, &target, cx)).ok();
+                }),
+        );
+    }
+    if target.playing.is_some() {
+        let target = target.clone();
+        items.push(
+            MenuItem::new("admin.dash.session.stop", "Stop playback…")
+                .icon(LucideIcon::Square)
+                .on_click(move |_, _, cx| {
+                    handle.update(cx, |this, cx| ask_stop(this, &target, cx)).ok();
+                }),
+        );
+    }
+    items
+}
+
+/// The form of a message for a session. The header names who sent it.
+pub(crate) fn ask_message(app: &mut Bloom, target: &SessionTarget, cx: &mut Context<Bloom>) {
+    let from = app.session.as_ref().map(|session| session.user_name.clone()).unwrap_or_default();
+    let header = if from.is_empty() { "Message".to_string() } else { format!("Message from {from}") };
+    let id = target.id.clone();
+    app.ask_prompt(
+        super::Prompt {
+            title: "Send a message".to_string(),
+            message: format!("{} sees it for {} seconds.", target.name, MESSAGE_MS / 1000),
+            action: "Send".to_string(),
+            fields: vec![super::Field {
+                label: "Message".to_string(),
+                placeholder: "The server restarts in 5 minutes".to_string(),
+                value: String::new(),
+                masked: false,
+                required: true,
+            }],
+            run: Rc::new(move |this, values, cx| {
+                let (id, header) = (id.clone(), header.clone());
+                let text = values.first().cloned().unwrap_or_default();
+                this.admin_action("Message sent", cx, move |client| {
+                    client.session_message(&id, &header, text.trim(), MESSAGE_MS)
+                })
+            }),
+        },
+        cx,
+    );
+}
+
+/// Asks before the playback of a session stops.
+pub(crate) fn ask_stop(app: &mut Bloom, target: &SessionTarget, cx: &mut Context<Bloom>) {
+    let id = target.id.clone();
+    let confirm = Confirm {
+        title: "Stop playback?".to_string(),
+        message: format!(
+            "{} stops playing {}.",
+            target.name,
+            target.playing.as_deref().unwrap_or("what it plays")
+        ),
+        action: "Stop".to_string(),
+        danger: true,
+        run: Rc::new(move |this, cx| {
+            let id = id.clone();
+            this.admin_action("Playback stopped", cx, move |client| client.session_playstate(&id, "Stop", &[]))
+        }),
+    };
+    app.ask_confirm(confirm, cx);
+}
+
 /// The entries of the server's "…" menu: the power actions, each behind
 /// its question.
 pub(crate) fn power_menu(name: &str, can_restart: bool, cx: &Context<Bloom>) -> Vec<crate::ui::menu::MenuItem> {
@@ -809,7 +913,24 @@ fn session_card(
                 ),
         )
         // The session of the app that shows this page.
-        .when(own, |el| el.child(div().flex_shrink_0().child(badge("This app", None))));
+        .when(own, |el| el.child(div().flex_shrink_0().child(badge("This app", None))))
+        // What an administrator can tell the session. A row made from the
+        // device list has no session, and takes no command.
+        .when(session.supports_remote_control, |el| {
+            let target = SessionTarget::of(session);
+            el.child(
+                super::more_button(
+                    SharedString::from(format!("admin.dash.session.more.{}", session.id)),
+                    "Send a message or stop playback",
+                    cx,
+                )
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    let items = session_menu(&target, cx);
+                    this.open_admin_menu(items, event.position(), window, cx);
+                })),
+            )
+        });
     let base = div()
         .id(SharedString::from(format!("admin.dash.session.{}", session.id)))
         .relative()
@@ -1559,6 +1680,38 @@ fn bytes(n: i64) -> String {
     }
 }
 
+/// The sessions of the overview, one a line (the debug channel).
+pub(crate) fn describe_sessions(app: &mut Bloom) -> String {
+    let sessions = app
+        .admin_data_mut()
+        .and_then(|data| data.dashboard.as_ref())
+        .map(|d| {
+            d.live
+                .sessions
+                .iter()
+                .map(|s| {
+                    format!(
+                        "session id={} name={:?} own={} remote={} playing={:?}",
+                        s.id,
+                        SessionTarget::of(s).name,
+                        s.own,
+                        s.supports_remote_control,
+                        s.now_playing_item.as_ref().map(|item| item.name.as_str()).unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if sessions.is_empty() { "no sessions".to_string() } else { sessions.join("\n") }
+}
+
+/// A session of the overview that takes commands, by its id (the debug
+/// channel).
+pub(crate) fn session_target(app: &mut Bloom, id: &str) -> Option<SessionTarget> {
+    let dashboard = app.admin_data_mut()?.dashboard.as_ref()?;
+    dashboard.live.sessions.iter().find(|s| s.id == id && s.supports_remote_control).map(SessionTarget::of)
+}
+
 /// Opens every group of repeated alerts (the debug channel).
 pub(crate) fn open_alert_groups(app: &mut Bloom, cx: &mut Context<Bloom>) {
     let Some(data) = app.admin_data_mut() else {
@@ -1576,6 +1729,29 @@ pub(crate) fn open_alert_groups(app: &mut Bloom, cx: &mut Context<Bloom>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session says whether it takes commands; a row made from the
+    /// device list (no session of its own) takes none, so its card has
+    /// no menu. The menu stops only what plays.
+    #[test]
+    fn only_a_session_that_takes_commands_gets_a_menu_and_only_one_that_plays_a_stop() {
+        let sessions: Vec<Session> = serde_json::from_value(serde_json::json!([
+            { "Id": "s1", "DeviceId": "d1", "UserName": "Ana", "DeviceName": "TV", "SupportsRemoteControl": true,
+              "NowPlayingItem": { "Id": "i1", "Name": "Film" } },
+            { "Id": "s2", "DeviceId": "d2", "UserName": "Ben", "DeviceName": "Phone", "SupportsRemoteControl": true },
+            { "Id": "s3", "DeviceId": "d3", "DeviceName": "Script" }
+        ]))
+        .unwrap();
+        assert_eq!(sessions.iter().map(|s| s.supports_remote_control).collect::<Vec<_>>(), [true, true, false]);
+        // The row of a device with no session: the defaults.
+        assert!(!Session { id: "d9".into(), device_id: "d9".into(), ..Default::default() }.supports_remote_control);
+        let playing = SessionTarget::of(&sessions[0]);
+        assert_eq!((playing.name.as_str(), playing.playing.as_deref()), ("Ana on TV", Some("Film")));
+        let idle = SessionTarget::of(&sessions[1]);
+        assert_eq!((idle.name.as_str(), idle.playing), ("Ben on Phone", None));
+        assert_eq!(SessionTarget::of(&sessions[2]).name, "Script");
+    }
+
 
     fn alert(kind: &str, name: &str, date: &str) -> Entry {
         Entry { kind: kind.into(), name: name.into(), date: date.into(), ..Default::default() }

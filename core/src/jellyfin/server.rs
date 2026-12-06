@@ -291,6 +291,13 @@ impl Client {
         self.post(&format!("/Sessions/{session_id}/Command"), body).map(drop)
     }
 
+    /// Shows a message on another session, for `timeout_ms` (the client
+    /// decides how).
+    pub fn session_message(&self, session_id: &str, header: &str, text: &str, timeout_ms: u32) -> Result<()> {
+        let body = serde_json::json!({ "Header": header, "Text": text, "TimeoutMs": timeout_ms });
+        self.post(&format!("/Sessions/{session_id}/Message"), &body).map(drop)
+    }
+
     // ----- Branding -------------------------------------------------------------
 
     /// The address of the splash image as the server keeps it.

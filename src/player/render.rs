@@ -85,6 +85,7 @@ pub(super) fn render_loop(mpv_handle: usize, signal: &'static RenderSignal, read
         // What CoreVideo and the GL driver autorelease in this turn goes
         // at its end, not when the thread ends.
         let _pool = crate::macos::Pool::new();
+        worker::rest_when_due(shared);
         // The display refreshed: mpv hears of it first, so it can hand
         // over the frame for the next refresh at once.
         if signal.swap_due.swap(false, Ordering::AcqRel) {

@@ -121,10 +121,14 @@ impl Bloom {
                 // An episode without a season id belongs to the first season.
                 let season = wanted
                     .or_else(|| all.as_ref().and_then(|all| all.first().map(|s| s.id.clone())));
-                let episodes = match &season {
+                // Only the episodes that can play: the list is the
+                // player's (the server lists the missing ones too for a
+                // user who asked for them).
+                let mut episodes = match &season {
                     Some(season) => client.episodes(&series_id, season)?,
                     None => Vec::new(),
                 };
+                episodes.retain(|episode| !episode.is_missing());
                 Ok((all, season, episodes))
             },
             move |this, result, cx| {

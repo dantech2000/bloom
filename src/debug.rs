@@ -147,13 +147,13 @@ pub fn setting_socket() -> String {
 /// answer to an unknown one. A new verb goes here too.
 const COMMANDS: &[&str] = &[
     "home", "back", "search", "library", "item", "resize", "scroll", "hero", "hover-card", "play",
-    "stop", "track", "tracks", "chapter", "sleep", "audio-output", "mute", "playall", "next", "libraries", "previous", "enqueue",
+    "stop", "track", "tracks", "chapter", "sleep", "rate", "load-times", "audio-output", "mute", "playall", "next", "libraries", "previous", "enqueue",
     "hover", "queue", "pip", "window-front", "window-back", "pause", "seek", "admin", "meta", "admin-edit", "admin-config",
     "admin-discard", "write", "admin-save", "admin-dialog", "connect", "authorize",
     "authorize-close", "je", "tags", "show", "scrub", "type", "a11y", "menu", "settings",
     "plugin-config", "branding", "airplay", "access", "triggers", "awake", "updates", "nowplaying",
     "syncplay", "lists", "events", "socket-inject", "cast", "downloads", "connection",
-    "chromecast", "subs", "quality", "episodes", "rows", "perf", "theme", "glass", "mpv",
+    "chromecast", "subs", "quality", "episodes", "link", "rows", "perf", "theme", "glass", "mpv",
     "mpv-set", "stream", "quit", "pacing", "hero-video", "sizes", "prefs", "catalog", "menubar",
     "action", "appearance", "reopen", "frame", "key", "still-watching", "state", "backups", "logs-follow",
     "activity",
@@ -454,7 +454,11 @@ impl Bloom {
                 for i in 0..count {
                     let window = send!(Id, windows, c"objectAtIndex:", i => usize);
                     if command == "window-front" {
-                        send!((), window, c"orderFront:", std::ptr::null_mut() => Id);
+                        // In front of the windows of the other apps too,
+                        // with no change of the active app: a window
+                        // behind a full-size one is not painted, and a
+                        // screenshot of it is an old frame.
+                        send!((), window, c"orderFrontRegardless");
                     } else {
                         send!((), window, c"orderBack:", std::ptr::null_mut() => Id);
                     }
@@ -470,6 +474,17 @@ impl Bloom {
             },
             "still-watching" => return self.still_watching_debug(rest, cx),
             "sleep" => return self.sleep_timer_debug(rest, cx),
+            // rate like|dislike: the rating of the detail page's item,
+            // as the More menu sets it (the same choice again clears it).
+            "rate" => self.rate(rest.trim() == "like", cx),
+            // The steps of the newest load, in milliseconds.
+            "load-times" => {
+                let times = self.player.load_times();
+                return format!(
+                    "named={:?} open={:?} playing={:?} ahead={:?}",
+                    times.resolved_ms, times.opened_ms, times.shown_ms, self.playback.ahead
+                );
+            }
             "audio-output" => return self.audio_output_debug(rest, cx),
             // `key <keystroke>` ("," "." "enter" "shift-n"): the key goes
             // through the window's own dispatch to the focused element, as a
@@ -557,10 +572,33 @@ impl Bloom {
                 }
                 // Opens every group of repeated alerts on the overview.
                 "alerts" => crate::admin::dashboard::open_alert_groups(self, cx),
+                // The sessions of the overview, with their ids.
+                "sessions" => return crate::admin::dashboard::describe_sessions(self),
+                // The "…" menu of a session card, its message form and
+                // its stop question. `write submit <text>` and `write
+                // confirm` run them.
+                other if other.starts_with("session-") => {
+                    let (verb, id) = other.split_once(' ').unwrap_or((other, ""));
+                    let Some(target) = crate::admin::dashboard::session_target(self, id.trim()) else {
+                        return "error: no session with that id takes commands (admin-dialog sessions)".to_string();
+                    };
+                    match verb {
+                        "session-menu" => {
+                            let items = crate::admin::dashboard::session_menu(&target, cx);
+                            let at = gpui_kit::point(px(self.viewport_w - 80.), px(360.));
+                            self.open_admin_menu(items, at, window, cx);
+                        }
+                        "session-message" => crate::admin::dashboard::ask_message(self, &target, cx),
+                        "session-stop" if target.playing.is_some() => crate::admin::dashboard::ask_stop(self, &target, cx),
+                        "session-stop" => return "error: the session plays nothing".to_string(),
+                        _ => return "error: admin-dialog session-menu|session-message|session-stop <id>".to_string(),
+                    }
+                }
                 other => match other.strip_prefix("edit ") {
                     Some(key) if self.config_ask_key(key, cx) => {}
                     _ => {
-                        return "error: admin-dialog newkey | newuser | secret | power | alerts | edit <key> | close"
+                        return "error: admin-dialog newkey | newuser | secret | power | alerts | sessions | \
+                                session-menu|session-message|session-stop <id> | edit <key> | close"
                             .to_string();
                     }
                 },
@@ -652,6 +690,13 @@ impl Bloom {
             // Opens a page of the settings; "password" opens that form.
             "settings" => match rest {
                 "password" => self.ask_new_password(cx),
+                // `settings check <Key>` flips a checkbox of the server's
+                // user settings, as a click on it does (a save).
+                check if check.starts_with("check ") => {
+                    let key = check.trim_start_matches("check ").trim();
+                    let on = self.prefs.flag(key, false);
+                    self.set_user_config(key, serde_json::Value::Bool(!on), cx);
+                }
                 audio if audio.starts_with("audio-language") => {
                     return self.debug_audio_language(audio.trim_start_matches("audio-language").trim(), window, cx);
                 }
@@ -727,6 +772,13 @@ impl Bloom {
             "version" => return self.debug_version(rest, window, cx),
             // Opens or closes the episode list of the player.
             "episodes" => self.toggle_episode_picker(window, cx),
+            // A `bloom://` link, as the system hands it over. `link
+            // pending` says whether one waits for the sign-in.
+            "link" if rest == "pending" => return format!("pending={}", self.pending_link.is_some()),
+            "link" => match bloom_core::link::parse(rest) {
+                Some(link) => self.open_link(link, window, cx),
+                None => return "error: not a link of the app".into(),
+            },
             "rows" => return self.debug_rows(),
             "perf" => return crate::perf::report(),
             // The light theme, which has no switch in the app any more;
@@ -1354,13 +1406,17 @@ impl Bloom {
                 ids(&d.items)
             ),
             Page::Detail(d) => format!(
-                "detail {:?} kind={} id={} loading={} seasons={} episodes={}{}",
+                "detail {:?} kind={} id={} loading={} seasons={} episodes={} absent={} extras={} likes={:?} favorite={}{}",
                 d.item.name,
                 d.item.kind,
                 d.item.id,
                 d.loading,
                 d.seasons.len(),
                 d.episodes.len(),
+                d.episodes.iter().filter(|episode| episode.is_missing()).count(),
+                d.extras.len(),
+                d.item.user_data.likes,
+                d.item.user_data.is_favorite,
                 d.seasons
                     .first()
                     .map(|season| format!(" season0={}", season.id))

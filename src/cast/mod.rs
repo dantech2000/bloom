@@ -350,6 +350,14 @@ impl Bloom {
             Action::SetSubtitleStream(index) => self.cast_select_track("Subtitle", index),
             Action::Toast { header, text } => self.toast(header, text, cx),
             Action::ToggleFullscreen => self.cast.pending.push(Pending::Fullscreen),
+            Action::OpenHome => self.open_home(cx),
+            Action::OpenSettings => self.open_settings(crate::settings::Section::Profile, cx),
+            Action::OpenSearch => self.open_search(String::new(), cx),
+            Action::Back => self.back(cx),
+            Action::OpenItem(id) => self.open_item_id(&id, cx),
+            Action::ShowControls => self.show_controls(),
+            Action::ToggleStats => self.toggle_playback_info(cx),
+            Action::SetMaxBitrate(bitrate) => self.set_max_bitrate(bitrate, cx),
             Action::Nothing => log::debug!("remote control: nothing to do for {command:?}"),
         }
         cx.notify();

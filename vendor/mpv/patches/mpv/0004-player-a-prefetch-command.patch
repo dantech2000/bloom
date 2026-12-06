@@ -1,0 +1,106 @@
+From: Bloom
+Subject: [PATCH] player: a "prefetch" command
+
+Opens a URL and reads ahead into its demuxer cache while another file
+plays, as --prefetch-playlist does for the next playlist entry, but with
+no playlist entry: the client decides what plays next and when. A later
+loadfile of the same URL takes the opened demuxer. "prefetch" with an
+empty URL drops it.
+
+Not upstream. Bloom uses it to start the next episode of a queue with
+no wait (src/player/worker.rs, `Cmd::Prefetch`).
+---
+diff --color -u -r a/player/command.c b/player/command.c
+--- a/player/command.c
++++ b/player/command.c
+@@ -6297,6 +6297,15 @@
+     mp_wakeup_core(mpctx);
+ }
+ 
++static void cmd_prefetch(void *p)
++{
++    struct mp_cmd_ctx *cmd = p;
++    struct MPContext *mpctx = cmd->mpctx;
++
++    mp_prefetch_url(mpctx, cmd->args[0].v.s);
++    mp_wakeup_core(mpctx);
++}
++
+ static void cmd_show_progress(void *p)
+ {
+     struct mp_cmd_ctx *cmd = p;
+@@ -7170,6 +7179,7 @@
+     { "stop", cmd_stop,
+         { {"flags", OPT_FLAGS(v.i, {"keep-playlist", 1}), .flags = MP_CMD_OPT_ARG} }
+     },
++    { "prefetch", cmd_prefetch, { {"url", OPT_STRING(v.s)} } },
+     { "frame-step", cmd_frame_step,
+         {
+             {"frames", OPT_INT(v.i), OPTDEF_INT(1)},
+diff --color -u -r a/player/core.h b/player/core.h
+--- a/player/core.h
++++ b/player/core.h
+@@ -465,6 +465,7 @@
+     char *open_format;
+     int open_url_flags;
+     bool open_for_prefetch;
++    bool open_wait; // playback waits for the opener (open_demux_reentrant)
+     bool demuxer_changed;
+     // --- All fields below are owned by open_thread, unless open_done was set
+     //     to true.
+@@ -558,6 +559,7 @@
+ struct track *select_default_track(struct MPContext *mpctx, int order,
+                                    enum stream_type type);
+ void prefetch_next(struct MPContext *mpctx);
++void mp_prefetch_url(struct MPContext *mpctx, const char *url);
+ void update_lavfi_complex(struct MPContext *mpctx);
+ 
+ // main.c
+diff --color -u -r a/player/loadfile.c b/player/loadfile.c
+--- a/player/loadfile.c
++++ b/player/loadfile.c
+@@ -1254,12 +1254,15 @@
+     // User abort should cancel the opener now.
+     mp_cancel_set_parent(mpctx->open_cancel, mpctx->playback_abort);
+ 
++    // Commands run in mp_idle(); a "prefetch" must not replace this opener.
++    mpctx->open_wait = true;
+     while (!atomic_load(&mpctx->open_done)) {
+         mp_idle(mpctx);
+ 
+         if (mpctx->stop_play)
+             mp_abort_playback_async(mpctx);
+     }
++    mpctx->open_wait = false;
+ 
+     if (mpctx->open_res_demuxer) {
+         mpctx->demuxer = mpctx->open_res_demuxer;
+@@ -1271,6 +1274,28 @@
+ 
+ cancel:
+     cancel_open(mpctx); // cleanup
++}
++
++// The "prefetch" command: opens the URL and reads ahead into its cache
++// while another file plays, with no playlist entry, so nothing starts by
++// itself. A later loadfile of the same URL takes the opened demuxer
++// (open_demux_reentrant). An empty URL drops what was prefetched.
++void mp_prefetch_url(struct MPContext *mpctx, const char *url)
++{
++    // The opener belongs to a file that is about to play.
++    if (mpctx->open_wait)
++        return;
++
++    if (!url || !url[0]) {
++        cancel_open(mpctx);
++        return;
++    }
++
++    if (mpctx->open_active && strcmp(mpctx->open_url, url) == 0)
++        return;
++
++    MP_VERBOSE(mpctx, "Prefetching: %s\n", url);
++    start_open(mpctx, (char *)url, STREAM_ORIGIN_DIRECT, true);
+ }
+ 
+ void prefetch_next(struct MPContext *mpctx)

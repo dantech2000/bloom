@@ -11,6 +11,13 @@
 //!
 //! A 401 is not offline; the sign-in handles it. A 500, 404 or 403 is an
 //! answer of the server: it is there.
+//!
+//! A 503 can say when to try again: the `Retry-After` header of the server
+//! or of a proxy is the wait before the next probe, in place of the
+//! backoff. A Jellyfin server that starts answers 503 with no such header
+//! and the text "Jellyfin Server is loading" (12.4.0, measured 2026-12-06:
+//! about 2 seconds for a small library); the app says so and probes every
+//! 2 seconds.
 
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -38,6 +45,77 @@ pub enum Why {
     /// A gateway in front of the server answered that the server is not
     /// there: 502, 503, 504, or Cloudflare's 520-527 and 530.
     Gateway(u16),
+    /// The Jellyfin server answered that it is starting (its 503 "Jellyfin
+    /// Server is loading").
+    Starting,
+    /// A 503 that says when to try again (`Retry-After`), in seconds.
+    Later { secs: u32 },
+}
+
+/// The longest wait a `Retry-After` may ask for, and the shortest.
+const RETRY_AFTER_MOST: u64 = 300;
+const RETRY_AFTER_LEAST: u64 = 1;
+/// A server that starts is asked again this often, for this many tries;
+/// then the backoff of any offline server applies.
+const STARTING_WAIT: Duration = Duration::from_secs(2);
+const STARTING_TRIES: u32 = 30;
+/// How the body of Jellyfin's 503 at startup begins.
+const STARTING_TEXT: &str = "Jellyfin Server is loading";
+
+/// The wait a `Retry-After` header asks for: a number of seconds, or a
+/// date ("Sun, 06 Dec 2026 13:38:47 GMT") measured from `now`. Kept
+/// between 1 second and 5 minutes; none for a value that is neither.
+pub fn retry_after(value: &str, now: jiff::Timestamp) -> Option<Duration> {
+    let value = value.trim();
+    let secs = match value.parse::<u64>() {
+        Ok(secs) => secs,
+        Err(_) => {
+            let at = jiff::fmt::rfc2822::parse(value).ok()?.timestamp();
+            at.as_second().saturating_sub(now.as_second()).max(0) as u64
+        }
+    };
+    Some(Duration::from_secs(secs.clamp(RETRY_AFTER_LEAST, RETRY_AFTER_MOST)))
+}
+
+/// The rule for an answer with an error status: the status, and for a 503
+/// what it says about the next try (its `Retry-After` header, the start
+/// of its body).
+pub fn classify_answer(status: u16, retry: Option<&str>, body: &str, now: jiff::Timestamp) -> Verdict {
+    if status != 503 {
+        return classify_status(status);
+    }
+    if let Some(wait) = retry.and_then(|value| retry_after(value, now)) {
+        return Verdict::Unreachable(Why::Later { secs: wait.as_secs() as u32 });
+    }
+    if body.trim_start().starts_with(STARTING_TEXT) {
+        return Verdict::Unreachable(Why::Starting);
+    }
+    classify_status(status)
+}
+
+/// The verdict of an answer of the HTTP client with an error status
+/// ([`classify_answer`]). Reads the start of the body of a 503.
+pub fn classify_response(answer: &mut ureq::http::Response<ureq::Body>) -> Verdict {
+    use std::io::Read;
+    let status = answer.status().as_u16();
+    if status != 503 {
+        return classify_status(status);
+    }
+    let retry = answer.headers().get("retry-after").and_then(|value| value.to_str().ok()).map(str::to_string);
+    let mut start = [0u8; 64];
+    let read = answer.body_mut().as_reader().take(start.len() as u64).read(&mut start).unwrap_or(0);
+    classify_answer(status, retry.as_deref(), &String::from_utf8_lossy(&start[..read]), jiff::Timestamp::now())
+}
+
+/// The wait before probe number `attempt` (from 0) while offline for this
+/// reason: what the server asked for, a short wait while it starts, else
+/// the backoff.
+pub fn wait(why: Why, attempt: u32) -> Duration {
+    match why {
+        Why::Later { secs } => Duration::from_secs(secs as u64),
+        Why::Starting if attempt < STARTING_TRIES => STARTING_WAIT,
+        _ => backoff(attempt),
+    }
 }
 
 /// What a failed request says about the server.
@@ -123,6 +201,8 @@ pub fn plain_words(why: Why) -> String {
         Why::Gateway(530) => "The proxy in front of the server says it is unreachable (530).".into(),
         Why::Gateway(503) => "The server is not available at the moment (503).".into(),
         Why::Gateway(code) => format!("The proxy in front of the server got no answer from it ({code})."),
+        Why::Starting => "The server is starting.".into(),
+        Why::Later { .. } => "The server is not available at the moment (503).".into(),
     }
 }
 
@@ -242,7 +322,7 @@ impl Connection {
                 self.counters.probes_failed += 1;
                 self.why = Some(why);
                 self.attempts += 1;
-                self.next_retry = Some(now + backoff(self.attempts));
+                self.next_retry = Some(now + wait(why, self.attempts));
                 Action::None
             }
             // A probe of an earlier state.
@@ -276,7 +356,7 @@ impl Connection {
         self.why = Some(why);
         self.since = Some(now);
         self.attempts = 0;
-        self.next_retry = Some(now + backoff(0));
+        self.next_retry = Some(now + wait(why, 0));
     }
 
     fn probe(&mut self) -> Action {
@@ -305,12 +385,22 @@ pub fn probe(base: &str, auth: &str) -> Result<(), Why> {
             .timeout_global(Some(PROBE_TIMEOUT))
             .build(),
     );
-    match agent
+    // An error status comes as an answer, so its headers can be read.
+    let answer = agent
         .get(&format!("{base}/System/Info/Public"))
+        .config()
+        .http_status_as_error(false)
+        .build()
         .header("Authorization", auth)
-        .call()
-    {
-        Ok(_) => Ok(()),
+        .call();
+    match answer {
+        Ok(mut answer) => match classify_response(&mut answer) {
+            Verdict::Unreachable(why) if answer.status().as_u16() >= 400 => {
+                log::info!("probe of {base} failed: HTTP {} ({why:?})", answer.status().as_u16());
+                Err(why)
+            }
+            _ => Ok(()),
+        },
         Err(err) => match classify_ureq(&err) {
             Verdict::Unreachable(why) => {
                 log::info!("probe of {base} failed: {err}");
@@ -459,6 +549,72 @@ mod tests {
         let later = probes.start();
         assert!(!probes.is_current(new));
         assert!(probes.is_current(later));
+    }
+
+    #[test]
+    fn a_retry_after_is_seconds_or_a_date_and_stays_between_1_second_and_5_minutes() {
+        let now: jiff::Timestamp = "2026-12-06T13:38:00Z".parse().unwrap();
+        let secs = |value: &str| retry_after(value, now).map(|wait| wait.as_secs());
+        assert_eq!(secs("5"), Some(5));
+        assert_eq!(secs(" 120 "), Some(120));
+        assert_eq!(secs("0"), Some(1), "no wait at all would be a loop");
+        assert_eq!(secs("86400"), Some(300), "a day is too long to stay away");
+        assert_eq!(secs("Sun, 06 Dec 2026 13:38:47 GMT"), Some(47));
+        assert_eq!(secs("Sun, 06 Dec 2026 13:30:00 GMT"), Some(1), "a date that is over");
+        assert_eq!(secs("Mon, 07 Dec 2026 13:38:00 GMT"), Some(300));
+        assert_eq!(secs("soon"), None);
+        assert_eq!(secs("-5"), None);
+        assert_eq!(secs(""), None);
+    }
+
+    #[test]
+    fn a_503_says_when_to_try_again_or_that_the_server_starts() {
+        let now = jiff::Timestamp::now();
+        let verdict = |status, retry, body| classify_answer(status, retry, body, now);
+        assert_eq!(verdict(503, Some("7"), ""), Verdict::Unreachable(Why::Later { secs: 7 }));
+        // The header counts before the text.
+        assert_eq!(verdict(503, Some("7"), "Jellyfin Server is loading."), Verdict::Unreachable(Why::Later { secs: 7 }));
+        assert_eq!(
+            verdict(503, None, "Jellyfin Server is loading. Please try again shortly."),
+            Verdict::Unreachable(Why::Starting)
+        );
+        // A header that says nothing leaves the rule of the status.
+        assert_eq!(verdict(503, Some("soon"), "<html>"), Verdict::Unreachable(Why::Gateway(503)));
+        assert_eq!(verdict(503, None, ""), Verdict::Unreachable(Why::Gateway(503)));
+        // Only a 503: any other status keeps its rule, whatever it carries.
+        assert_eq!(verdict(500, Some("7"), "Jellyfin Server is loading"), Verdict::Answered);
+        assert_eq!(verdict(429, Some("7"), ""), Verdict::Answered);
+        assert_eq!(verdict(401, Some("7"), ""), Verdict::Unauthorized);
+        assert_eq!(verdict(502, Some("7"), ""), Verdict::Unreachable(Why::Gateway(502)));
+    }
+
+    #[test]
+    fn the_wait_is_what_the_server_asked_for_and_short_while_it_starts() {
+        assert_eq!(wait(Why::Later { secs: 42 }, 0).as_secs(), 42);
+        assert_eq!(wait(Why::Later { secs: 42 }, 9).as_secs(), 42);
+        assert_eq!(wait(Why::Starting, 0).as_secs(), 2);
+        assert_eq!(wait(Why::Starting, 29).as_secs(), 2);
+        // A server that "starts" for a minute is asked as any other one.
+        assert_eq!(wait(Why::Starting, 30).as_secs(), 60);
+        assert_eq!(wait(Why::Connect, 1).as_secs(), 10);
+    }
+
+    #[test]
+    fn offline_the_next_probe_comes_when_the_server_asked_for_it() {
+        let mut c = Connection::default();
+        let t = now();
+        c.handle(Event::RequestFailed(Verdict::Unreachable(Why::Starting)), t);
+        assert_eq!(c.handle(Event::ProbeFailed(Why::Starting), t), Action::WentOffline);
+        assert_eq!(c.retry_in(t), Some(2));
+        assert_eq!(c.handle(Event::Tick, t + Duration::from_secs(1)), Action::None);
+        assert_eq!(c.handle(Event::Tick, t + Duration::from_secs(2)), Action::Probe);
+        // The next answer names a time: that time, not the backoff.
+        let t2 = t + Duration::from_secs(3);
+        c.handle(Event::ProbeFailed(Why::Later { secs: 20 }), t2);
+        assert_eq!(c.retry_in(t2), Some(20));
+        assert_eq!(c.handle(Event::Tick, t2 + Duration::from_secs(19)), Action::None);
+        assert_eq!(c.handle(Event::Tick, t2 + Duration::from_secs(20)), Action::Probe);
+        assert_eq!(c.handle(Event::ProbeOk, t2 + Duration::from_secs(21)), Action::Recovered);
     }
 
     #[test]

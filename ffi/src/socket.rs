@@ -84,6 +84,16 @@ impl From<Action> for RemoteAction {
             Action::SetSubtitleStream(index) => Self::SetSubtitleStream { index },
             Action::Toast { header, text } => Self::Toast { header, text },
             Action::ToggleFullscreen => Self::ToggleFullscreen,
+            // Commands of the Mac app: the pages, the controls and the
+            // limit. The phone does not say it takes them (`IOS_COMMANDS`).
+            Action::OpenHome
+            | Action::OpenSettings
+            | Action::OpenSearch
+            | Action::Back
+            | Action::OpenItem(_)
+            | Action::ShowControls
+            | Action::ToggleStats
+            | Action::SetMaxBitrate(_) => Self::Nothing,
             Action::Nothing => Self::Nothing,
         }
     }

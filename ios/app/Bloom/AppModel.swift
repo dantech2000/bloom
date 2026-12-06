@@ -76,6 +76,12 @@ final class AppModel {
     var home: Home?
     var libraries: [MediaItem] = []
     var tab: AppTab = .home
+    /// The pages pushed on Home; a link to an item adds its page here.
+    var homePath = NavigationPath()
+    /// The text a link asks Search for; the Search page takes it.
+    var searchRequest: String?
+    /// A link that came before the main screen; it opens there.
+    @ObservationIgnored private var pendingLink: AppLink?
     var playing: PlayRequest? {
         didSet {
             // The player of a new request is made here, not in a view's body.
@@ -171,6 +177,11 @@ final class AppModel {
 
     /// The toast at the top: one at a time, a new one replaces the old.
     var toast: String?
+    /// The seconds the server asked the app to wait before the next try,
+    /// for the page of a failed start (`OfflinePage`); none without one.
+    @ObservationIgnored var askedWait: Int?
+    /// The time between two looks at a server that is away (`Words.wait`).
+    @ObservationIgnored private var offlineWait: Duration = .seconds(30)
 
     let keychain = Keychain()
     /// The user's settings on the server.
@@ -347,6 +358,10 @@ final class AppModel {
             offline = false
             screen = .main
             if wasOffline { cameBack() }
+            if let link = pendingLink {
+                pendingLink = nil
+                open(link)
+            }
             openSocket()
             loadTitleIndex()
             Task { await prefs.ensureLoaded(server) }
@@ -364,9 +379,16 @@ final class AppModel {
             // Offline on the main screen, or at the start with downloads:
             // the app stays on its tabs with the downloads (inventory §1.3)
             // and looks for the server now and then.
-            goOffline(Words.error(BloomError.Offline(why: why)))
+            goOffline(Words.error(BloomError.Offline(why: why)), wait: Words.wait(why))
         } catch {
             guard epoch == sessionEpoch, screen != .connect else { return }
+            // A server that starts, or one that named the time of the
+            // next try: the page of the failure tries again then.
+            if case BloomError.Offline(let why) = error, Words.wait(why) < .seconds(30) {
+                askedWait = Int(Words.wait(why).components.seconds)
+            } else {
+                askedWait = nil
+            }
             screen = .failed(Words.error(error))
         }
     }
@@ -375,8 +397,9 @@ final class AppModel {
     /// is selected, the accessory says "{server} is offline" with Retry,
     /// and Home shows the offline page. `announce` false: the user chose
     /// it (Open Downloads on the offline page), so no toast.
-    func goOffline(_ why: String, announce: Bool = true) {
+    func goOffline(_ why: String, announce: Bool = true, wait: Duration = .seconds(30)) {
         offlineWhy = why
+        offlineWait = wait
         let already = offline && screen == .main
         offline = true
         screen = .main
@@ -420,24 +443,29 @@ final class AppModel {
                 _ = try await server.libraries()
             } catch BloomError.Offline(let why) {
                 guard let self, epoch == self.sessionEpoch else { return }
-                self.goOffline(Words.error(BloomError.Offline(why: why)))
+                self.goOffline(Words.error(BloomError.Offline(why: why)), wait: Words.wait(why))
             } catch {}
         }
     }
 
-    /// While offline on the downloads: a look at the server every 30 s;
-    /// when it answers, the pages load again and a toast says so.
+    /// While offline on the downloads: a look at the server every 30 s,
+    /// or as often as its last answer asked for (`Words.wait`); when it
+    /// answers, the pages load again and a toast says so.
     private func watchForServer() {
         serverWatch?.cancel()
         serverWatch = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: self?.offlineWait ?? .seconds(30))
                 guard let self, self.offline, let server = self.server else { return }
-                if (try? await server.libraries()) != nil {
+                do {
+                    _ = try await server.libraries()
                     await self.reload()
                     // Home may still fail: the watch goes on while offline.
                     if !self.offline { return }
-                }
+                } catch BloomError.Offline(let why) {
+                    self.offlineWhy = Words.error(BloomError.Offline(why: why))
+                    self.offlineWait = Words.wait(why)
+                } catch {}
             }
         }
     }
@@ -484,8 +512,89 @@ final class AppModel {
     }
 
     func play(_ item: MediaItem, fromStart: Bool = false, audio: Int64? = nil, subtitle: Int64? = nil, version: String? = nil) {
+        // An episode the server lists and has no file for.
+        if let why = item.absent {
+            say(why == "Missing" ? "The server has no file for \(item.name)" : "\(item.name): \(why.prefix(1).lowercased() + why.dropFirst())")
+            return
+        }
         if playElsewhere([item], start: fromStart ? 0 : Double(item.resumeSecs)) { return }
         playing = PlayRequest(item: item, fromStart: fromStart, audioIndex: audio, subtitleIndex: subtitle, mediaSourceId: version)
+    }
+
+    // MARK: Links
+
+    /// A `bloom://` link from the system. The text comes from outside the
+    /// app: core reads it, and only an id of the server's form goes on.
+    func open(url: URL) {
+        guard let link = parseLink(url: url.absoluteString) else {
+            NSLog("APPLINK: not a link of the app (%d bytes)", url.absoluteString.utf8.count)
+            return
+        }
+        open(link)
+    }
+
+    private func open(_ link: AppLink) {
+        // Before the sign-in or the first load, the link waits.
+        guard screen == .main, let server, let signedIn = active else {
+            pendingLink = link
+            return
+        }
+        NSLog("APPLINK: %@", String(describing: link.target))
+        if let wanted = link.server,
+           wanted.caseInsensitiveCompare(signedIn.serverId.replacingOccurrences(of: "-", with: "")) != .orderedSame {
+            say("This link is for another server")
+            return
+        }
+        if offline {
+            say("The server is away")
+            return
+        }
+        if case .play(let id) = link.target {
+            Task {
+                guard let item = try? await server.detail(itemId: id).item else {
+                    say("Could not open the item")
+                    return
+                }
+                if item.isSeries { play(all: [item]) } else if item.playable { play(item) } else { show(item) }
+            }
+            return
+        }
+        // A page under the full-screen player would not show.
+        if playing != nil, !miniPlayer {
+            say("Stop the video to open this link")
+            return
+        }
+        // One sheet at a time, and none over the page of a link.
+        account = false
+        settings = false
+        showPlayOn = false
+        showDashboard = false
+        showSyncPlay = false
+        addRequest = nil
+        switch link.target {
+        case .home:
+            homePath = NavigationPath()
+            tab = .home
+        case .search(let query):
+            searchRequest = query
+            tab = .search
+        case .item(let id):
+            Task {
+                guard let item = try? await server.detail(itemId: id).item else {
+                    say("Could not open the item")
+                    return
+                }
+                show(item)
+            }
+        case .play:
+            break
+        }
+    }
+
+    /// Pushes the page of an item on Home.
+    private func show(_ item: MediaItem) {
+        tab = .home
+        homePath.append(Route.item(item))
     }
 
     /// Plays from a place (a bookmark), wherever plays go.
@@ -826,7 +935,7 @@ final class AppModel {
             self.home = loaded
         } catch BloomError.Offline(let why) {
             guard epoch == sessionEpoch else { return }
-            goOffline(Words.error(BloomError.Offline(why: why)))
+            goOffline(Words.error(BloomError.Offline(why: why)), wait: Words.wait(why))
             return
         } catch {}
         let loadedLibraries = try? await libraries
@@ -943,6 +1052,16 @@ final class AppModel {
         await refresh(titles: false)
     }
 
+    /// The user's own rating: liked or not; the same choice again takes
+    /// the rating away (the Mac's `rate`).
+    func rate(_ item: MediaItem, likes: Bool) async {
+        do {
+            _ = try await server?.setRating(itemId: item.id, likes: item.likes == likes ? nil : likes)
+        } catch {
+            say("Could not save the rating")
+        }
+    }
+
     func togglePlayed(_ item: MediaItem) async {
         try? await server?.setPlayed(itemId: item.id, played: !item.played)
         await refresh(titles: false)
@@ -1020,11 +1139,24 @@ enum Words {
             case .timeout: return "The server did not answer in time."
             case .tls: return "The secure connection to the server could not be set up."
             case .gateway(let status): return "The server is offline (the proxy in front of it answered \(status))."
+            case .starting: return "The server is starting."
+            case .later: return "The server is not available at the moment (503)."
             }
         case .SignInAgain: return "Sign in again."
         case .Answered(let detail): return "The server answered with an error: \(detail)"
         case .NotSignedIn: return "Not signed in."
         case .Internal(let message): return "Something went wrong: \(message)"
+        }
+    }
+
+    /// The wait before the next look at a server that is away: what it
+    /// asked for (`Retry-After`), 2 seconds while it starts (core's
+    /// `connection::wait`), else 30 seconds.
+    static func wait(_ why: OfflineWhy) -> Duration {
+        switch why {
+        case .later(let secs): return .seconds(Int(secs))
+        case .starting: return .seconds(2)
+        default: return .seconds(30)
         }
     }
 
