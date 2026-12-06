@@ -255,8 +255,9 @@ struct OfflinePage: View {
         .background(Color.page)
         .task {
             // The countdown; each failed try doubles the wait, to a minute.
+            // A server that starts, or that named a time, is asked then.
             while !Task.isCancelled {
-                left = wait
+                left = model.askedWait ?? wait
                 while left > 0, !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
                     left -= 1

@@ -69,6 +69,10 @@ pub enum OfflineWhy {
     Timeout,
     Tls,
     Gateway { status: u16 },
+    /// The Jellyfin server answered that it is starting.
+    Starting,
+    /// A 503 that says when to try again (`Retry-After`), in seconds.
+    Later { secs: u32 },
 }
 
 impl std::fmt::Display for OfflineWhy {
@@ -88,6 +92,8 @@ impl From<anyhow::Error> for BloomError {
                     Why::Timeout => OfflineWhy::Timeout,
                     Why::Tls => OfflineWhy::Tls,
                     Why::Gateway(status) => OfflineWhy::Gateway { status },
+                    Why::Starting => OfflineWhy::Starting,
+                    Why::Later { secs } => OfflineWhy::Later { secs },
                 },
             },
             Verdict::Answered => Self::Answered { detail: format!("{err:#}") },

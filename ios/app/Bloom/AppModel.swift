@@ -171,6 +171,11 @@ final class AppModel {
 
     /// The toast at the top: one at a time, a new one replaces the old.
     var toast: String?
+    /// The seconds the server asked the app to wait before the next try,
+    /// for the page of a failed start (`OfflinePage`); none without one.
+    @ObservationIgnored var askedWait: Int?
+    /// The time between two looks at a server that is away (`Words.wait`).
+    @ObservationIgnored private var offlineWait: Duration = .seconds(30)
 
     let keychain = Keychain()
     /// The user's settings on the server.
@@ -364,9 +369,16 @@ final class AppModel {
             // Offline on the main screen, or at the start with downloads:
             // the app stays on its tabs with the downloads (inventory §1.3)
             // and looks for the server now and then.
-            goOffline(Words.error(BloomError.Offline(why: why)))
+            goOffline(Words.error(BloomError.Offline(why: why)), wait: Words.wait(why))
         } catch {
             guard epoch == sessionEpoch, screen != .connect else { return }
+            // A server that starts, or one that named the time of the
+            // next try: the page of the failure tries again then.
+            if case BloomError.Offline(let why) = error, Words.wait(why) < .seconds(30) {
+                askedWait = Int(Words.wait(why).components.seconds)
+            } else {
+                askedWait = nil
+            }
             screen = .failed(Words.error(error))
         }
     }
@@ -375,8 +387,9 @@ final class AppModel {
     /// is selected, the accessory says "{server} is offline" with Retry,
     /// and Home shows the offline page. `announce` false: the user chose
     /// it (Open Downloads on the offline page), so no toast.
-    func goOffline(_ why: String, announce: Bool = true) {
+    func goOffline(_ why: String, announce: Bool = true, wait: Duration = .seconds(30)) {
         offlineWhy = why
+        offlineWait = wait
         let already = offline && screen == .main
         offline = true
         screen = .main
@@ -420,24 +433,29 @@ final class AppModel {
                 _ = try await server.libraries()
             } catch BloomError.Offline(let why) {
                 guard let self, epoch == self.sessionEpoch else { return }
-                self.goOffline(Words.error(BloomError.Offline(why: why)))
+                self.goOffline(Words.error(BloomError.Offline(why: why)), wait: Words.wait(why))
             } catch {}
         }
     }
 
-    /// While offline on the downloads: a look at the server every 30 s;
-    /// when it answers, the pages load again and a toast says so.
+    /// While offline on the downloads: a look at the server every 30 s,
+    /// or as often as its last answer asked for (`Words.wait`); when it
+    /// answers, the pages load again and a toast says so.
     private func watchForServer() {
         serverWatch?.cancel()
         serverWatch = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: self?.offlineWait ?? .seconds(30))
                 guard let self, self.offline, let server = self.server else { return }
-                if (try? await server.libraries()) != nil {
+                do {
+                    _ = try await server.libraries()
                     await self.reload()
                     // Home may still fail: the watch goes on while offline.
                     if !self.offline { return }
-                }
+                } catch BloomError.Offline(let why) {
+                    self.offlineWhy = Words.error(BloomError.Offline(why: why))
+                    self.offlineWait = Words.wait(why)
+                } catch {}
             }
         }
     }
@@ -831,7 +849,7 @@ final class AppModel {
             self.home = loaded
         } catch BloomError.Offline(let why) {
             guard epoch == sessionEpoch else { return }
-            goOffline(Words.error(BloomError.Offline(why: why)))
+            goOffline(Words.error(BloomError.Offline(why: why)), wait: Words.wait(why))
             return
         } catch {}
         let loadedLibraries = try? await libraries
@@ -1035,11 +1053,24 @@ enum Words {
             case .timeout: return "The server did not answer in time."
             case .tls: return "The secure connection to the server could not be set up."
             case .gateway(let status): return "The server is offline (the proxy in front of it answered \(status))."
+            case .starting: return "The server is starting."
+            case .later: return "The server is not available at the moment (503)."
             }
         case .SignInAgain: return "Sign in again."
         case .Answered(let detail): return "The server answered with an error: \(detail)"
         case .NotSignedIn: return "Not signed in."
         case .Internal(let message): return "Something went wrong: \(message)"
+        }
+    }
+
+    /// The wait before the next look at a server that is away: what it
+    /// asked for (`Retry-After`), 2 seconds while it starts (core's
+    /// `connection::wait`), else 30 seconds.
+    static func wait(_ why: OfflineWhy) -> Duration {
+        switch why {
+        case .later(let secs): return .seconds(Int(secs))
+        case .starting: return .seconds(2)
+        default: return .seconds(30)
         }
     }
 

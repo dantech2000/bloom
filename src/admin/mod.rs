@@ -1000,6 +1000,7 @@ fn explain_load(err: &anyhow::Error) -> String {
             "The server is offline behind its proxy ({code}): the proxy answers, but the server \
              behind it does not."
         ),
+        Verdict::Unreachable(why @ (Why::Starting | Why::Later { .. })) => format!("{} Try again in a moment.", plain_words(why)),
         Verdict::Unreachable(why) => {
             format!("The server does not answer. {} Check your network connection.", plain_words(why))
         }

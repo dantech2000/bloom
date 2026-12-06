@@ -180,11 +180,11 @@ impl Client {
 
     /// POST with a JSON body; the answer as it is.
     fn post_response<B: Serialize>(&self, path: &str, body: &B) -> Result<Answer> {
-        with_language(self.agent.post(&self.url(path, &[])))
+        let answer = with_language(self.agent.post(&self.url(path, &[])).config().http_status_as_error(false).build())
             .header("Authorization", self.auth_header())
             .header("Accept", "application/json")
-            .send_json(body)
-            .map_err(|e| map_err(e, path))
+            .send_json(body);
+        checked(answer, path)
     }
 
     pub fn post<B: Serialize>(&self, path: &str, body: &B) -> Result<ureq::Body> {
@@ -202,14 +202,20 @@ impl Client {
         let url = self.url(path, query);
         let (auth, json) = (self.auth_header(), "application/json");
         let answer = match method {
-            Method::Get => with_language(self.agent.get(&url)).header("Authorization", auth).header("Accept", json).call(),
-            Method::Post => with_language(self.agent.post(&url)).header("Authorization", auth).header("Accept", json).send_empty(),
-            Method::Delete => with_language(self.agent.delete(&url).force_send_body())
+            Method::Get => with_language(self.agent.get(&url).config().http_status_as_error(false).build())
+                .header("Authorization", auth)
+                .header("Accept", json)
+                .call(),
+            Method::Post => with_language(self.agent.post(&url).config().http_status_as_error(false).build())
+                .header("Authorization", auth)
+                .header("Accept", json)
+                .send_empty(),
+            Method::Delete => with_language(self.agent.delete(&url).force_send_body().config().http_status_as_error(false).build())
                 .header("Authorization", auth)
                 .header("Accept", json)
                 .send_empty(),
         };
-        answer.map_err(|e| map_err(e, path))
+        checked(answer, path)
     }
 
     /// Request with no body that decodes a JSON response.
@@ -1138,6 +1144,25 @@ impl std::error::Error for RequestError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.source.as_deref().map(|e| e as &(dyn std::error::Error + 'static))
     }
+}
+
+/// The answer of a request that was sent with its error statuses as
+/// answers: a 4xx or a 5xx becomes the error it was before, and its
+/// verdict reads what a 503 says about the next try (`Retry-After`, the
+/// text of a server that starts), which the error of the HTTP client
+/// alone does not carry.
+fn checked(answer: Result<Answer, ureq::Error>, path: &str) -> Result<Answer> {
+    let mut answer = answer.map_err(|e| map_err(e, path))?;
+    let code = answer.status().as_u16();
+    if code < 400 {
+        return Ok(answer);
+    }
+    let verdict = crate::connection::classify_response(&mut answer);
+    let text = match code {
+        401 => format!("unauthorized (401) at {path}"),
+        code => format!("HTTP {code} at {path}"),
+    };
+    Err(RequestError::from_ureq(verdict, text, ureq::Error::StatusCode(code)).into())
 }
 
 fn map_err(err: ureq::Error, path: &str) -> anyhow::Error {
@@ -2580,6 +2605,37 @@ mod tests {
         fn requests(&self) -> usize {
             self.requests.load(Ordering::SeqCst)
         }
+    }
+
+    /// A 503 says when to try again, or that the server starts; the
+    /// status and the text of the error are as before. The probe of the
+    /// offline state reads the same.
+    #[test]
+    fn a_503_carries_what_it_says_about_the_next_try() {
+        use crate::connection::{Verdict, Why, classify, probe};
+        let failed = |sender: &Sender| sender.client().get::<serde_json::Value>("/Items", &[]).unwrap_err();
+        let later = Sender::start("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "");
+        let err = failed(&later);
+        assert_eq!(classify(&err), Verdict::Unreachable(Why::Later { secs: 7 }));
+        assert_eq!((status_of(&err), err.to_string().as_str()), (Some(503), "HTTP 503 at /Items"));
+        assert_eq!(probe(&format!("http://127.0.0.1:{}", later.port), ""), Err(Why::Later { secs: 7 }));
+        // Jellyfin 12.4 while it starts (measured 2026-12-06).
+        let starting = Sender::start(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n",
+            "Jellyfin Server is loading. Please try again shortly.",
+        );
+        assert_eq!(classify(&failed(&starting)), Verdict::Unreachable(Why::Starting));
+        assert_eq!(probe(&format!("http://127.0.0.1:{}", starting.port), ""), Err(Why::Starting));
+        let post = starting.client().post_json::<_, serde_json::Value>("/Items", &serde_json::json!({})).unwrap_err();
+        assert_eq!(classify(&post), Verdict::Unreachable(Why::Starting));
+        // The other statuses are what they were.
+        let gone = Sender::start("HTTP/1.1 404 Not Found\r\nRetry-After: 7\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "");
+        let err = failed(&gone);
+        assert_eq!((classify(&err), status_of(&err), err.to_string().as_str()), (Verdict::Answered, Some(404), "HTTP 404 at /Items"));
+        assert_eq!(probe(&format!("http://127.0.0.1:{}", gone.port), ""), Ok(()));
+        let denied = Sender::start("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "");
+        let err = failed(&denied);
+        assert_eq!((classify(&err), err.to_string().as_str()), (Verdict::Unauthorized, "unauthorized (401) at /Items"));
     }
 
     /// An answer of more than the 10 MB the HTTP client reads by itself:

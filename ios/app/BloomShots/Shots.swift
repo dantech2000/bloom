@@ -851,6 +851,21 @@ final class Shots: XCTestCase {
         shot("41f-missing-toast")
     }
 
+    /// A server that starts (the mock answers 503 "Jellyfin Server is
+    /// loading" for a while): the app comes back by itself, sooner than
+    /// its 30 seconds between two looks at a server that is away.
+    func testServerStarts() {
+        let app = launch()
+        MockServer.request("POST", "/mock/away?secs=8")
+        // A pull on Home asks the server.
+        let top = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+        top.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 8), "The app did not see that the server went away")
+        shot("42-server-starts")
+        // 8 seconds of 503, asked again every 2.
+        XCTAssertTrue(app.descendants(matching: .any)["hero"].waitForExistence(timeout: 14), "Home did not come back when the server was up")
+    }
+
     func testLists() {
         let app = launch()
         let card = firstCard(app)

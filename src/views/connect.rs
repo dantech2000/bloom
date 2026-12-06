@@ -146,6 +146,10 @@ fn explain(err: &anyhow::Error, url: &str) -> String {
                  behind it does not. Start the server, or try again later."
             );
         }
+        Verdict::Unreachable(Why::Starting) => return format!("{host} is starting. Try again in a moment."),
+        Verdict::Unreachable(Why::Later { .. }) => {
+            return format!("{host} is not available at the moment (503). Try again in a moment.");
+        }
         Verdict::Unreachable(why) => {
             return format!(
                 "{host} does not answer. {} Check the address and your network connection.",
